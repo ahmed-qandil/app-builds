@@ -1,0 +1,30 @@
+# Custom widget classes in layouts whose accessibility name is set in code, or which are
+# not controls at all. One class per line, with the reason after #.
+ToastAbleImageButton            # names itself from toast_text in init(): setContentDescription(toastText)
+ZoomAbleFloatingActionButton    # each screen sets its contentDescription when it sets the icon (RepoFilesFragment, ActionsActivity, ReleasesActivity, MilestonesActivity)
+CodeWebView                     # a WebView: the document inside is what the reader reads; the view itself is not a control
+ContextMenuRecyclerView         # a list container: its rows carry the text
+FastScrollerRecyclerView        # a list container: its rows carry the text (same class of widget as ContextMenuRecyclerView)
+SymbolDrawerView                # a drawer panel of symbol buttons: the buttons inside carry the text
+# 27 Dec 2026, Termux 0.118.3-ar2: the three views that make up the terminal screen. They are
+# surfaces, not controls: the terminal text itself is what the reader reads, the extra-keys view
+# is a keyboard grid whose keys carry their own labels, and the root view only holds layout.
+ExtraKeysView                   # terminal extra-keys grid: each key is its own labelled control
+TerminalView                    # the terminal surface: the reader reads the text inside it, the view is not a control
+TermuxActivityRootView          # root layout of the terminal screen: holds the views above, no content of its own
+NavView                         # navigation drawer container: its menu rows carry the text (Package Manager activity_main)
+# 31 Dec 2026, NewPipe 0.29.3-ar6: NewPipe's own view classes. The accessibility name of each
+# one is set in code or does not exist because the view is not a control.
+NewPipeTextView            # a TextView: its text is what the reader reads, set in the layout or in code
+NewPipeEditText            # an EditText: the hint and label are set in the layout or in code
+AnimatedProgressBar        # a progress bar: a status indicator, not a control
+CustomCollapsingToolbarLayout # a layout container that collapses the header; the title inside carries the text
+NewPipeRecyclerView        # a list container: its rows carry the text
+FocusAwareCoordinator      # a layout container that only tracks focus
+ExpandableSurfaceView      # the video surface: not a control, the player controls are separate
+ChaptersSeekBar            # a seek bar over chapters: the chapter name and position are announced from code
+PlayerFastSeekOverlay      # the fast-seek gesture overlay: feedback for a gesture, not a control
+FocusAwareDrawerLayout     # a layout container that only tracks focus
+CircleClipTapView          # the tap target for the double-tap gesture, not a named control
+SecondsView                # a text view showing seconds, its text is set in code
+ScrollableTabLayout        # a tab container: each tab carries its own label

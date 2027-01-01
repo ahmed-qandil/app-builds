@@ -1,0 +1,1596 @@
+#!/usr/bin/env python3
+"""
+rules_gate.py - Ahmed's app rules, checked mechanically on every build of every app.
+
+One file, standard library only. Runs anywhere: a laptop, a container, a GitHub
+Actions runner.
+
+    python3 rules_gate.py --app termux --source /path/to/source
+    python3 rules_gate.py --app termux --source tree --apk app.apk --aapt2 /opt/aapt2/aapt2
+    python3 rules_gate.py --app termux --source tree --lint-xml app/build/reports/lint-results.xml
+    python3 rules_gate.py --list-apps
+    python3 rules_gate.py --app termux --source tree --json /tmp/termux.json
+
+Exit codes: 0 every rule passed, 1 at least one rule failed, 2 bad usage.
+
+The rules live in rules-allowlist.json, one entry per app. Nothing about an app is
+hard-coded in this script; a new app is a new entry in that file.
+"""
+
+import argparse
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+ANDROID_NS = '{http://schemas.android.com/apk/res/android}'
+TOOLS_NS = '{http://schemas.android.com/tools}'
+
+SKIP_DIRS = {
+    '.git', '.gradle', '.idea', 'build', 'node_modules', 'dist', 'out', '.cxx',
+    '__pycache__', '.kotlin', '.externalNativeBuild', '.venv', 'venv',
+}
+
+CODE_EXT = {'.kt', '.java', '.xml', '.gradle', '.kts', '.properties', '.toml',
+            '.pro', '.dart', '.py', '.js', '.ts', '.html', '.cfg', '.yml', '.yaml',
+            '.sh', '.mk', '.cmake'}
+
+# URLs that are XML plumbing or license boilerplate, not links a user can tap.
+LINK_NOISE = (
+    'schemas.android.com', 'www.w3.org', 'xmlpull.org', 'www.gnu.org',
+    'apache.org/licenses', 'opensource.org/licenses', 'creativecommons.org/licenses',
+    'json-schema.org', 'www.eclipse.org/legal', 'developer.android.com/studio/',
+    # parser feature flags and SOAP/XML identifiers, not links a user can tap
+    'apache.org/xml/features', 'xml.org/sax/features', 'schemas.xmlsoap.org',
+    'xml.apache.org', 'oracle.com/xml/jaxp',
+    # RFC 2606 reserved domain: guaranteed not to resolve, used for fixtures and previews
+    'example.invalid',
+)
+
+TRACKER_WORDS = (
+    'firebase', 'crashlytics', 'sentry', 'glitchtip', 'bugsnag', 'appsflyer',
+    'adjust', 'amplitude', 'mixpanel', 'segment', 'google-analytics',
+    'play-services-ads', 'play-services-measurement', 'unityads', 'applovin',
+    'ironsource', 'onesignal', 'datadog', 'newrelic', 'facebook-android-sdk',
+    'com.facebook.ads', 'branch.io', 'kochava', 'yandex.metrica', 'appmetrica',
+    'instabug', 'smartlook', 'countly', 'matomo', 'posthog', 'hockeyapp',
+)
+
+TRACKER_MANIFEST = (
+    'com.google.firebase', 'io.sentry', 'com.google.android.gms.analytics',
+    'com.appsflyer', 'com.adjust.sdk', 'com.crashlytics', 'com.flurry',
+    'com.onesignal', 'com.amplitude', 'com.mixpanel', 'com.segment',
+    'com.facebook.appevents', 'com.google.android.gms.tagmanager',
+)
+
+LOG_PATTERNS = [
+    (re.compile(r'\bLog\.[vdwie]\s*\('), 'android.util.Log call'),
+    (re.compile(r'\bandroid\.util\.Log\b'), 'android.util.Log reference'),
+    (re.compile(r'\bTimber\.'), 'Timber call'),
+    (re.compile(r'\bprintln\s*\('), 'println call'),
+    (re.compile(r'\bprintStackTrace\s*\('), 'printStackTrace call'),
+    (re.compile(r'\bSystem\.out\.print'), 'System.out.print call'),
+    (re.compile(r'\bLog\.wtf\s*\('), 'Log.wtf call'),
+    (re.compile(r'\bXLog\.'), 'XLog call'),
+]
+
+UPDATE_PATTERNS = [
+    (re.compile(r'\bcheckForUpdates?\b', re.I), 'update check'),
+    (re.compile(r'\bUpdateChecker\b'), 'updater class'),
+    (re.compile(r'\bAppUpdater\b'), 'updater class'),
+    (re.compile(r'\bUpdateManager\b'), 'update manager'),
+    (re.compile(r'\bAppUpdateManager\b'), 'in-app update'),
+    (re.compile(r'\binAppUpdate\b'), 'in-app update'),
+    (re.compile(r'\bcheckVersion\b|\bVersionChecker\b|\bversionCheck\b'), 'version check'),
+    (re.compile(r'FirebaseAppDistribution'), 'app distribution'),
+    (re.compile(r'market://details'), 'store intent'),
+    (re.compile(r'play\.google\.com/store/apps/details'), 'store link'),
+]
+
+SIGCHECK_PATTERNS = [
+    (re.compile(r'\bsigningInfo\b'), 'signing info'),
+    (re.compile(r'GET_SIGNATURES'), 'signature read'),
+    (re.compile(r'GET_SIGNING_CERTIFICATES'), 'signing certificate read'),
+    (re.compile(r'\bcheckSignature\b|\bverifySignature\b|\bsignatureHash\b'), 'signature check'),
+    (re.compile(r'\bapkContentsSigners\b'), 'signer read'),
+]
+
+SECRET_FILE = re.compile(
+    r'(^|/)([^/]*\.(jks|keystore|bks|p12|pfx|pem|key)|key\.properties|keystore\.properties|'
+    r'signing\.properties|google-services\.json|GoogleService-Info\.plist|id_rsa|\.env)$', re.I)
+
+SECRET_CONTENT = [
+    (re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----'), 'private key block'),
+    (re.compile(r'AIza[0-9A-Za-z_\-]{35}'), 'Google API key'),
+    (re.compile(r'ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}'), 'GitHub token'),
+    (re.compile(r'xox[baprs]-[A-Za-z0-9-]{10,}'), 'Slack token'),
+    (re.compile(r'AKIA[0-9A-Z]{16}'), 'AWS key'),
+    (re.compile(r'\bsk-[A-Za-z0-9]{24,}'), 'API secret key'),
+]
+
+# Groovy allows `storePassword "x"` with no `=`, so the separator is optional.
+PASSWORD_LINE = re.compile(
+    r'^\s*(storePassword|keyPassword|storeFile|keyAlias|signingPassword|keystorePassword)'
+    r'\s*(?:[=:]\s*)?(\S.*)$')
+
+
+class App:
+    def __init__(self, key, data):
+        self.key = key
+        self.name = data.get('name', key)
+        self.repo = data.get('repo', '')
+        self.version = data.get('version', '')
+        self.application_id = data.get('application_id')
+        self.internet = bool(data.get('internet', False))
+        self.notification = data.get('notification_permission', 'denied')
+        self.permissions = data.get('permissions')  # None = unknown, skip the equality check
+        self.arabic_missing_ok = set(data.get('arabic_missing_ok', []))
+        self.hardcoded_ok = data.get('hardcoded_ok', [])
+        self.logs_allow = data.get('logs_allow', [])
+        self.nonnull_allow = data.get('nonnull_allow', [])
+        self.links_allow = data.get('links_allow', [])
+        self.updates_allow = data.get('updates_allow', [])
+        self.secrets_allow = data.get('secrets_allow', [])
+        self.keystore_assets = data.get('keystore_assets', {})
+        self.sigcheck_allow = data.get('sigcheck_allow', {})
+        self.a11y_allow = data.get('a11y_allow', [])
+        self.trackers_allow = data.get('trackers_allow', [])
+        self.notes = data.get('notes', '')
+
+
+class Report:
+    def __init__(self):
+        self.rules = {}
+
+    def add(self, rule, status, violations=None, note=''):
+        self.rules[rule] = {
+            'status': status,
+            'count': len(violations or []),
+            'violations': violations or [],
+            'note': note,
+        }
+
+    def failed(self):
+        return [r for r, v in self.rules.items() if v['status'] == 'fail']
+
+    def to_json(self, app):
+        return {
+            'app': app.key if app else '',
+            'source_files': getattr(self, 'source_files', None),
+            'name': app.name if app else '',
+            'repo': app.repo if app else '',
+            'version': app.version if app else '',
+            'failed': self.failed(),
+            'rules': self.rules,
+        }
+
+
+class Source:
+    def __init__(self, root):
+        self.root = os.path.abspath(root)
+        self._cache = {}
+        self.files = []
+        for dirpath, dirnames, filenames in os.walk(self.root):
+            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+            for fn in sorted(filenames):
+                full = os.path.join(dirpath, fn)
+                rel = os.path.relpath(full, self.root).replace(os.sep, '/')
+                try:
+                    if os.path.getsize(full) > 8 * 1024 * 1024:
+                        continue
+                except OSError:
+                    continue
+                self.files.append(rel)
+
+    def read(self, rel):
+        if rel in self._cache:
+            return self._cache[rel]
+        try:
+            with open(os.path.join(self.root, rel), 'r', encoding='utf-8', errors='replace') as fh:
+                text = fh.read()
+        except OSError:
+            text = ''
+        self._cache[rel] = text
+        return text
+
+    def by_ext(self, exts):
+        return [f for f in self.files if os.path.splitext(f)[1].lower() in exts]
+
+    def manifests(self):
+        return [f for f in self.files
+                if f.endswith('AndroidManifest.xml') and not NON_SHIPPED.search(f)]
+
+    def app_manifest(self):
+        """The app module's manifest: <root>/app first, then the launcher, then shortest."""
+        mine = [m for m in self.manifests()
+                if m.startswith('app/') or m == 'app/src/main/AndroidManifest.xml']
+        if mine:
+            return sorted(mine, key=lambda p: (p.count('/'), p))[0]
+        best = None
+        for m in self.manifests():
+            text = self.read(m)
+            if 'android.intent.category.LAUNCHER' in text:
+                if best is None or m.count('/') < best.count('/'):
+                    best = m
+        if best:
+            return best
+        cands = self.manifests()
+        return sorted(cands, key=lambda p: (p.count('/'), p))[0] if cands else None
+
+    def res_roots(self):
+        """Every res/ directory in the tree, as relative paths."""
+        out = set()
+        for f in self.files:
+            m = re.search(r'(?:^|/)res/', f)
+            if m:
+                out.add(f[:m.end()])
+        return sorted(out)
+
+
+_STRIP_CACHE = {}
+
+
+def stripped(src, rel):
+    if rel not in _STRIP_CACHE:
+        _STRIP_CACHE[rel] = strip_kotlin(src.read(rel))
+    return _STRIP_CACHE[rel]
+
+
+def strip_kotlin(text):
+    """Blank out comments and string literals, keeping line structure."""
+    out = []
+    i, n = 0, len(text)
+    state = None  # None, 'line', 'block', 'str', 'char', 'raw'
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ''
+        if state is None:
+            if c == '/' and nxt == '/':
+                state = 'line'
+                out.append('  ')
+                i += 2
+                continue
+            if c == '/' and nxt == '*':
+                state = 'block'
+                out.append('  ')
+                i += 2
+                continue
+            if c == '"' and text[i:i + 3] == '"""':
+                state = 'raw'
+                out.append('   ')
+                i += 3
+                continue
+            if c == '"':
+                state = 'str'
+                out.append(' ')
+                i += 1
+                continue
+            if c == "'":
+                state = 'char'
+                out.append(' ')
+                i += 1
+                continue
+            out.append(c)
+            i += 1
+            continue
+        if state == 'line':
+            if c == '\n':
+                state = None
+                out.append('\n')
+            else:
+                out.append(' ')
+            i += 1
+            continue
+        if state == 'block':
+            if c == '*' and nxt == '/':
+                state = None
+                out.append('  ')
+                i += 2
+                continue
+            out.append('\n' if c == '\n' else ' ')
+            i += 1
+            continue
+        if state == 'raw':
+            if text[i:i + 3] == '"""':
+                state = None
+                out.append('   ')
+                i += 3
+                continue
+            out.append('\n' if c == '\n' else ' ')
+            i += 1
+            continue
+        if state in ('str', 'char'):
+            if c == '\\' and i + 1 < n:
+                out.append('  ')
+                i += 2
+                continue
+            if (state == 'str' and c == '"') or (state == 'char' and c == "'"):
+                state = None
+            out.append('\n' if c == '\n' else ' ')
+            i += 1
+            continue
+    return ''.join(out)
+
+
+def split_args(block):
+    args, depth, cur = [], 0, ''
+    for ch in block:
+        if ch in '([{':
+            depth += 1
+        elif ch in ')]}':
+            depth -= 1
+        if ch == ',' and depth == 0:
+            args.append(cur)
+            cur = ''
+            continue
+        cur += ch
+    if cur.strip():
+        args.append(cur)
+    return args
+
+
+def line_of(text, pos):
+    return text.count('\n', 0, pos) + 1
+
+
+def is_english_literal(value):
+    if not value or len(value.strip()) < 2:
+        return False
+    v = value.strip()
+    if re.search(r'[\u0600-\u06FF]', v):
+        return False            # already Arabic
+    if re.fullmatch(r'\s*(\$\{[^}]*\}|\$[A-Za-z_][\w.]*|\s)+', v):
+        return False            # only interpolated values and spacing, no words
+    if v.startswith('@') or v.startswith('?') or v.startswith('#'):
+        return False
+    if not re.search(r'[A-Za-z]{2,}', v):
+        return False
+    # a bare format placeholder, a number, a dimension or a colour is not prose
+    if re.fullmatch(r'[%\d\s.,:/+-]*[a-zA-Z%]?[%\d\s.,:/+-]*', v):
+        return False
+    return True
+
+
+def parse_strings(src, res_root):
+    """name -> (value, translatable) for every string, plurals and array in values/*.xml."""
+    out = {}
+    for f in src.files:
+        if not f.startswith(res_root + 'values/') or not f.endswith('.xml') or not ships(f):
+            continue
+        try:
+            root = ET.fromstring(src.read(f))
+        except ET.ParseError:
+            continue
+        for el in root:
+            if el.tag not in ('string', 'plurals', 'string-array'):
+                continue
+            name = el.get('name')
+            if not name:
+                continue
+            translatable = el.get(TOOLS_NS + 'ignore') is None and el.get('translatable') != 'false'
+            if el.tag == 'string':
+                value = ''.join(el.itertext())
+            else:
+                value = ''.join(''.join(item.itertext()) for item in el)
+            out[name] = (value, translatable)
+    return out
+
+
+def parse_arabic(src, res_root):
+    out = {}
+    for f in src.files:
+        if not f.startswith(res_root + 'values-ar') or not f.endswith('.xml') or not ships(f):
+            continue
+        try:
+            root = ET.fromstring(src.read(f))
+        except ET.ParseError:
+            continue
+        for el in root:
+            name = el.get('name')
+            if not name:
+                continue
+            if el.tag == 'string':
+                out[name] = ''.join(el.itertext())
+            else:
+                out[name] = ''.join(''.join(item.itertext()) for item in el)
+    return out
+
+
+# ---------------------------------------------------------------- rules
+
+
+RES_TABLE_TYPE = 0x0002
+RES_TABLE_PACKAGE = 0x0200
+RES_TABLE_TYPE_TYPE = 0x0201
+RES_STRING_POOL = 0x0001
+
+
+def _chunks(buf, start, end):
+    """Walk a chunk sequence, yielding (type, offset, size, header_size)."""
+    off = start
+    while off + 8 <= end:
+        ctype, hsize, csize = struct.unpack_from('<HHI', buf, off)
+        if csize < 8 or off + csize > end:
+            return
+        yield ctype, off, csize, hsize
+        off += csize
+
+
+def _config_language(buf, off, size):
+    """Language code from a ResTable_config, or None for the default configuration."""
+    if size < 10 or off + 10 > len(buf):
+        return None
+    lang = buf[off + 8:off + 10]
+    if lang == b'\x00\x00' or lang[0] == 0:
+        return None
+    if lang[0] & 0x80:                       # packed three-letter code
+        first, second = lang[0], lang[1]
+        base = ord('a')
+        return ''.join(chr(base + v) for v in (
+            (first & 0x7c) >> 2,
+            ((first & 0x03) << 3) | ((second & 0xe0) >> 5),
+            second & 0x1f))
+    return lang.decode('ascii', 'replace').strip('\x00')
+
+
+def apk_locales(apk_path):
+    """Resource language codes packaged in an APK, read straight from resources.arsc."""
+    import zipfile
+    with zipfile.ZipFile(apk_path) as zf:
+        try:
+            buf = zf.read('resources.arsc')
+        except KeyError:
+            return None
+    if len(buf) < 12:
+        return None
+    langs = set()
+    # the table header itself is a chunk; the packages start after it
+    table_hsize = struct.unpack_from('<H', buf, 2)[0]
+    for ctype, off, csize, hsize in _chunks(buf, table_hsize, len(buf)):
+        if ctype != RES_TABLE_PACKAGE:
+            continue
+        for itype, ioff, isize, ihsize in _chunks(buf, off + hsize, off + csize):
+            if itype != RES_TABLE_TYPE_TYPE or ihsize < 20:
+                continue
+            cfg_off = ioff + 20
+            cfg_size = struct.unpack_from('<I', buf, cfg_off)[0] if cfg_off + 4 <= len(buf) else 0
+            lang = _config_language(buf, cfg_off, cfg_size)
+            if lang:
+                langs.add(lang)
+    return langs
+
+def rule_locales_source(src, app, rep):
+    bad = []
+    allowed = {'ar', 'en'}
+    for res in src.res_roots():
+        for f in src.files:
+            if not f.startswith(res) or not ships(f):
+                continue
+            m = re.match(re.escape(res) + r'([a-z]+)-(.+)/', f)
+            if not m:
+                continue
+            folder, qual = m.group(1), m.group(2)
+            if folder not in ('values', 'layout', 'xml', 'drawable', 'mipmap', 'raw', 'menu', 'anim'):
+                continue
+            lang = None
+            for tok in qual.split('-'):
+                if tok.startswith('b+'):
+                    lang = tok[2:]
+                    break
+                if re.fullmatch(r'[a-z]{2,3}', tok):
+                    lang = tok
+                    break
+                if re.fullmatch(r'v\d+', tok) or re.fullmatch(r'sw\d+dp', tok) or tok in (
+                        'night', 'land', 'port', 'small', 'normal', 'large', 'xlarge', 'hdpi',
+                        'mdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi', 'ldpi', 'anydpi', 'nodpi',
+                        'tvdpi', 'long', 'notlong', 'round', 'notround', 'ldrtl', 'ldltr'):
+                    continue
+                break
+            if lang and lang not in allowed:
+                bad.append((f, 0, 'locale folder "%s-%s"' % (folder, qual)))
+    if bad:
+        rep.add('locales', 'fail', bad, 'only Arabic and English may exist in the source')
+    else:
+        rep.add('locales', 'pass', note='source carries Arabic and English only')
+
+
+def rule_locales_apk(app, rep, apk, aapt2):
+    if not apk:
+        rep.add('locales_apk', 'skip', note='no --apk given')
+        return
+    langs = apk_locales(apk)
+    if langs is None:
+        rep.add('locales_apk', 'fail',
+                [(apk, 0, 'could not read resources.arsc; the packaged locales are unknown')])
+        return
+    allowed = {'ar', 'en'}
+    extra = sorted(langs - allowed)
+    if extra:
+        shown = ', '.join(extra[:25]) + (' (+%d more)' % (len(extra) - 25) if len(extra) > 25 else '')
+        rep.add('locales_apk', 'fail',
+                [(apk, 0, 'APK ships %d locale(s) beyond Arabic and English: %s. Fix: add '
+                          'androidResources { localeFilters += listOf("ar", "en") } to the app '
+                          'module (or resConfigs "ar", "en" on AGP 8 and older).'
+                          % (len(extra), shown))],
+                'the packaged APK must carry Arabic and English only')
+    else:
+        missing = allowed - langs
+        rep.add('locales_apk', 'pass',
+                note='APK carries Arabic and English only' +
+                     (' (no %s resources found)' % ', '.join(sorted(missing)) if missing else ''))
+
+
+
+LOCALE_FILTER_LINE = re.compile(r'(localeFilters|resConfigs)')
+LOCALE_TOKEN = re.compile(r'"([a-z]{2,3}(?:-r[A-Z]{2})?)"|\'([a-z]{2,3}(?:-r[A-Z]{2})?)\'')
+FIX_HINT = ('Fix: androidResources { localeFilters += listOf("ar", "en") } in the app module\'s '
+            'build.gradle.kts (resConfigs "ar", "en" on AGP 8 and older)')
+
+
+LOCALE_QUALIFIER = re.compile(r'^[a-z]{2,3}(?:-r[A-Z]{2})?$')
+NON_LOCALE_QUALIFIERS = {
+    'ldpi', 'mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi', 'tvdpi', 'anydpi', 'nodpi',
+    'small', 'normal', 'large', 'xlarge', 'long', 'notlong', 'round', 'notround',
+    'land', 'port', 'car', 'desk', 'television', 'watch', 'appliance', 'vrheadset',
+    'night', 'notnight', 'ldrtl', 'ldltr', 'finger', 'notouch', 'stylus',
+}
+AGP_CONFLICT = ('When localeFilters are specified, resourceConfigurations cannot include locale '
+                'qualifiers')
+
+
+def _gradle_tokens(text, keyword):
+    """Quoted tokens assigned to a gradle property, in either the block or the list form."""
+    toks = set()
+    for m in re.finditer(keyword + r'[^\n]{0,80}?[\[\(]([^\]\)]{0,400})[\]\)]', text):
+        for q in re.finditer(r'["\']([A-Za-z0-9\-]{2,9})["\']', m.group(1)):
+            toks.add(q.group(1))
+    for line in text.splitlines():
+        if keyword in line and not re.search(r'[\[\(]', line):
+            for q in re.finditer(r'["\']([A-Za-z0-9\-]{2,9})["\']', line):
+                toks.add(q.group(1))
+    return toks
+
+
+def _locale_qualifiers(tokens):
+    return {t for t in tokens
+            if LOCALE_QUALIFIER.match(t) and t.lower() not in NON_LOCALE_QUALIFIERS}
+
+
+def rule_locale_filter(src, app, rep):
+    """A tree with no locale filter ships every locale its dependencies carry.
+
+    Two spellings exist: `localeFilters` (current) and `resourceConfigurations`/`resConfigs`
+    (older, still valid on its own). AGP 9.5.3 refuses a build that has both, with a locale
+    qualifier in resourceConfigurations, so a tree carrying both is a build that cannot start.
+    """
+    lf_sites = []          # (file, line) where localeFilters appears
+    rc_sites = []          # (file, line) where resourceConfigurations/resConfigs appears
+    lf_langs = set()
+    rc_langs = set()
+    for f in src.files:
+        if not f.endswith(('build.gradle', 'build.gradle.kts')):
+            continue
+        if '/build/' in f:
+            continue
+        # a vendored sub-project's filter says nothing about what our app packages
+        if re.search(r'(^|/)(third_party|libs|vendor|libraries)/', f):
+            continue
+        text = src.read(f)
+        for i, line in enumerate(text.splitlines(), 1):
+            if 'localeFilters' in line:
+                lf_sites.append((f, i))
+                lf_langs |= {m.group(1) or m.group(2) for m in LOCALE_TOKEN.finditer(line)}
+            if re.search(r'resourceConfigurations|resConfigs', line):
+                rc_sites.append((f, i))
+        rc_langs |= _gradle_tokens(text, r'resourceConfigurations')
+        rc_langs |= _gradle_tokens(text, r'resConfigs')
+    rc_langs = _locale_qualifiers(rc_langs)
+
+    # both spellings present and resourceConfigurations carries locale qualifiers: the build
+    # fails before it produces anything, so the gate fails first with AGP's own words
+    if lf_sites and rc_langs:
+        f, i = rc_sites[0] if rc_sites else lf_sites[0]
+        rep.add('locale_filter', 'fail',
+                [(f, i, 'localeFilters and resourceConfigurations are both present and '
+                         'resourceConfigurations lists %s. AGP refuses this: "%s". Fix: drop the '
+                         'locale qualifiers from resourceConfigurations and keep localeFilters as '
+                         'the one place the locale list lives.'
+                  % (', '.join(sorted(rc_langs)), AGP_CONFLICT))],
+                'a tree cannot carry both localeFilters and resourceConfigurations locales')
+        return
+
+    if not lf_sites and not rc_sites:
+        rep.add('locale_filter', 'fail',
+                [('app/build.gradle.kts', 0,
+                  'no locale filter anywhere in the tree, so the APK will carry every locale its '
+                  'dependencies ship. ' + FIX_HINT)],
+                'a locale filter must be present so the APK carries Arabic and English only')
+        return
+
+    langs = lf_langs or rc_langs
+    spelling = 'localeFilters' if lf_sites else 'resourceConfigurations'
+    f, i = lf_sites[0] if lf_sites else rc_sites[0]
+    want = {'ar', 'en'}
+    if langs != want:
+        missing = sorted(want - langs)
+        extra = sorted(langs - want)
+        bits = []
+        if missing:
+            bits.append('missing %s' % ', '.join(missing))
+        if extra:
+            bits.append('extra %s' % ', '.join(extra))
+        rep.add('locale_filter', 'fail',
+                [(f, i, 'locale filter (%s) lists %s (%s); it must be exactly ar and en. %s'
+                  % (spelling, sorted(langs) or 'nothing', '; '.join(bits), FIX_HINT))],
+                'the locale filter must name Arabic and English only')
+    else:
+        note = 'filter present at %s:%d (%s, ar+en)' % (f, i, spelling)
+        if rc_sites and not lf_sites:
+            note += ' - the older spelling, which still filters the APK correctly'
+        rep.add('locale_filter', 'pass', note=note)
+
+
+
+def rule_locale_config(src, app, rep):
+    """generateLocaleConfig needs its own input file, and refuses a hand-written one.
+
+    AGP's automatic per-app language support reads res/resources.properties at build time.
+    Without it the build dies at extractDebugSupportedLocales with "No resources.properties
+    file found". With a hand-written LocaleConfig it fails the other way: the docs are
+    explicit that the two cannot both be present.
+    """
+    gen_sites = []
+    for f in src.files:
+        if not f.endswith(('build.gradle', 'build.gradle.kts')) or '/build/' in f:
+            continue
+        if re.search(r'(^|/)(third_party|libs|vendor|libraries)/', f):
+            continue
+        text = src.read(f)
+        # only AGP's own androidResources block counts: some trees define a plugin
+        # property of the same name (Shizuku's build has generateRes/generateLocaleConfig
+        # in its own extension), and that is a different switch entirely
+        for m in re.finditer(r'androidResources\s*\{', text):
+            depth, i = 0, m.end() - 1
+            while i < len(text):
+                if text[i] == '{':
+                    depth += 1
+                elif text[i] == '}':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                i += 1
+            block = text[m.end():i]
+            for bm in re.finditer(r'generateLocaleConfig\s*(?:=\s*true|\btrue\b)', block):
+                line_no = text.count('\n', 0, m.end() + bm.start()) + 1
+                gen_sites.append((f, line_no))
+        for i, line in enumerate(text.splitlines(), 1):
+            if re.search(r'androidResources\.generateLocaleConfig\s*(?:=\s*true|\btrue\b)', line):
+                gen_sites.append((f, i))
+    if not gen_sites:
+        rep.add('locale_config', 'pass', note='generateLocaleConfig is not used')
+        return
+
+    manual = [f for f in src.files if re.search(r'res/xml/locales_config\.xml$', f)]
+    for m in src.manifests():
+        try:
+            if 'android:localeConfig' in src.read(m):
+                manual.append(m)
+        except OSError:
+            pass
+    if manual:
+        f, i = gen_sites[0]
+        rep.add('locale_config', 'fail',
+                [(f, i, 'generateLocaleConfig is on and %s is a hand-written LocaleConfig. AGP '
+                         'fails the build when automatic per-app language support is on and a '
+                         'LocaleConfig file exists. Fix: delete the hand-written LocaleConfig, or '
+                         'turn generateLocaleConfig off and keep the file.' % manual[0])],
+                'automatic locale config and a hand-written LocaleConfig cannot both exist')
+        return
+
+    props = [f for f in src.files if f.endswith('res/resources.properties')]
+    if not props:
+        f, i = gen_sites[0]
+        rep.add('locale_config', 'fail',
+                [(f, i, 'generateLocaleConfig is on but there is no res/resources.properties, so '
+                         'the build fails at :app:extractDebugSupportedLocales with "No '
+                         'resources.properties file found". Fix: drop generateLocaleConfig - '
+                         'localeFilters alone is what the locale filter needs - or add '
+                         'app/src/main/res/resources.properties with unqualifiedResLocale=en.')],
+                'generateLocaleConfig needs res/resources.properties')
+        return
+    f, i = gen_sites[0]
+    rep.add('locale_config', 'pass',
+            note='generateLocaleConfig at %s:%d with %s' % (f, i, props[0]))
+
+LIB_STRING_PREFIXES = ('exo_', 'mtrl_', 'nnf_')   # ExoPlayer, Material, NoNonsense-FilePicker
+
+
+def _module_of(res):
+    return re.sub(r'/src/main/res/?$', '', res)
+
+
+def is_library_string(name, res, src):
+    """A dependency's own string, in a library module's res root.
+
+    Only the Arabic rule consults this. Everything else - hardcoded text, labels,
+    accessibility, links - still checks every file, because a dependency's layout can
+    still put English on our screen.
+
+    A prefixed name inside the app module's own res is *ours*: the repair agent copies a
+    library layout in and translates it, and that copy has to pass like any other. When a
+    module cannot be identified either way, it is treated as ours and checked.
+    """
+    if not name.startswith(LIB_STRING_PREFIXES):
+        return False
+    mod = _module_of(res)
+    for gradle in ('build.gradle', 'build.gradle.kts'):
+        path = (mod + '/' + gradle) if mod else gradle
+        if path not in src.files:
+            continue
+        try:
+            text = src.read(path)
+        except OSError:
+            continue
+        if re.search(r'applicationId', text):
+            return False                       # the app module: our file
+        if re.search(r'com\.android\.library|android-library|library\(', text):
+            return True                        # a library module: the dependency's file
+    if re.search(r'(^|/)(libs|third_party|vendor|libraries)/', mod + '/'):
+        return True
+    return False                               # unknown: check it, do not skip
+
+
+def rule_arabic(src, app, rep):
+    viol = []
+    total = 0
+    missing_total = 0
+    for res in src.res_roots():
+        if not any(f.startswith(res + 'values/') and ships(f) for f in src.files):
+            continue
+        base = parse_strings(src, res)
+        ar = parse_arabic(src, res)
+        missing = []
+        for name, (value, translatable) in base.items():
+            if not translatable:
+                continue
+            if not re.search(r'[A-Za-z\u0600-\u06FF]', value or ''):
+                continue
+            total += 1
+            if (ar.get(name) or '').strip():
+                continue
+            # an app whose default locale is Arabic needs no values-ar: the string the user
+            # reads on an Arabic device is the default one, and it is already Arabic.
+            if re.search(r'[\u0600-\u06FF]', value or ''):
+                continue
+            # Ahmed keeps app names in English on purpose, so the name is not a gap.
+            if name in ('app_name', 'application_name'):
+                continue
+            if is_library_string(name, res, src):
+                continue
+            if name not in app.arabic_missing_ok:
+                missing.append(name)
+        missing_total += len(missing)
+        for name in missing[:200]:
+            viol.append((res, 0, 'no Arabic value for "%s"' % name))
+        if len(missing) > 200:
+            viol.append((res, 0, '... and %d more missing Arabic strings' % (len(missing) - 200)))
+    note = '%d translatable strings, %d without Arabic' % (total, missing_total)
+    if viol:
+        rep.add('arabic', 'fail', viol, note)
+    else:
+        rep.add('arabic', 'pass', note=note)
+
+
+LAYOUT_ATTR = re.compile(
+    r'android:(text|hint|contentDescription|title|summary|label)\s*=\s*"([^"]*)"')
+
+
+def rule_hardcoded(src, app, rep):
+    viol = []
+    for f in src.files:
+        if not re.search(r'/res/layout[^/]*/.*\.xml$', f) or not ships(f):
+            continue
+        text = src.read(f)
+        for i, line in enumerate(text.splitlines(), 1):
+            for m in LAYOUT_ATTR.finditer(line):
+                value = m.group(2)
+                if is_english_literal(value) and not any(a in value for a in app.hardcoded_ok):
+                    viol.append((f, i, 'layout text "%s"' % value[:60]))
+    code_patterns = [
+        (re.compile(r'\.setText\(\s*"([^"]{2,})"'), 'setText'),
+        (re.compile(r'\.setTitle\(\s*"([^"]{2,})"'), 'setTitle'),
+        (re.compile(r'\.setMessage\(\s*"([^"]{2,})"'), 'setMessage'),
+        (re.compile(r'\.setSummary\(\s*"([^"]{2,})"'), 'setSummary'),
+        (re.compile(r'\.setPositiveButton\(\s*"([^"]{2,})"'), 'dialog button'),
+        (re.compile(r'\.setNegativeButton\(\s*"([^"]{2,})"'), 'dialog button'),
+        (re.compile(r'Toast\.makeText\([^,]+,\s*"([^"]{2,})"'), 'toast'),
+        (re.compile(r'contentDescription\s*=\s*"([^"]{2,})"'), 'contentDescription'),
+        (re.compile(r'\bText\(\s*"([^"]{2,})"'), 'Compose Text'),
+    ]
+    for f in src.by_ext({'.kt', '.java'}):
+        if not ships(f):
+            continue
+        text = src.read(f)
+        for i, line in enumerate(text.splitlines(), 1):
+            if 'strings.xml' in line:
+                continue
+            for rx, label in code_patterns:
+                for m in rx.finditer(line):
+                    value = m.group(1)
+                    if is_english_literal(value) and not any(a in value for a in app.hardcoded_ok):
+                        viol.append((f, i, '%s "%s"' % (label, value[:60])))
+    if viol:
+        rep.add('hardcoded', 'fail', viol, 'user-facing English written in layouts or code')
+    else:
+        rep.add('hardcoded', 'pass')
+
+
+def strip_xml_comments(text):
+    """Blank <!-- --> blocks, keeping every newline so line numbers still line up."""
+    out, i, n = [], 0, len(text)
+    inside = False
+    while i < n:
+        if not inside and text.startswith('<!--', i):
+            inside = True
+            out.append('    ')
+            i += 4
+            continue
+        if inside and text.startswith('-->', i):
+            inside = False
+            out.append('   ')
+            i += 3
+            continue
+        ch = text[i]
+        out.append(ch if (ch == '\n' or not inside) else ' ')
+        i += 1
+    return ''.join(out)
+
+
+def strip_plain(text):
+    """Blank // and /* */ comments and string literals for .dart and similar C-like files."""
+    out, i, n, state = [], 0, len(text), None
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ''
+        if state is None:
+            if c == '/' and nxt == '/':
+                state = 'line'; out.append('  '); i += 2; continue
+            if c == '/' and nxt == '*':
+                state = 'block'; out.append('  '); i += 2; continue
+            if c == '"' or c == "'":
+                state = c; out.append(' '); i += 1; continue
+            out.append(c); i += 1; continue
+        if state == 'line':
+            out.append('\n' if c == '\n' else ' '); state = None if c == '\n' else state; i += 1; continue
+        if state == 'block':
+            if c == '*' and nxt == '/':
+                state = None; out.append('  '); i += 2; continue
+            out.append('\n' if c == '\n' else ' '); i += 1; continue
+        if c == '\\':
+            out.append('  '); i += 2; continue
+        if c == state:
+            state = None
+        out.append('\n' if c == '\n' else ' '); i += 1; continue
+    return ''.join(out)
+
+
+# A declaration is not a call: "void printStackTrace(PrintStream s) {" defines the method.
+DECL = re.compile(r'\b(?:void|String|boolean|int|public|private|protected|internal|static|'
+                  r'final|override|synchronized)\b[^;{=]*\b(?:println|printStackTrace)\s*\(')
+# Paths that can never reach a release APK: unit and instrumentation tests, the debug
+# source set (a component gallery, not shipped), and sample/template modules that are never
+# built into the app, and CI smoke-test helper modules under ci/ that are built only for
+# instrumentation runs. Every rule except secrets skips these; secrets must not, because a key
+# committed in a test or a sample is still a committed key.
+NON_SHIPPED = re.compile(r'(^|/)src/(?:test|androidTest\w*|testFixtures|debug)/'
+                         r'|(^|/)samples/'
+                         r'|(^|/)ci/'
+                         r'|(^|/)preview/')                      # compose preview source set
+LOG_SKIP_PATH = re.compile(r'sun/security/Debug|Test\.(?:kt|java|dart)$')
+
+
+def ships(rel):
+    return not NON_SHIPPED.search(rel)
+PEM = re.compile(r'-----BEGIN|-----END')
+
+
+def rule_logs(src, app, rep):
+    viol = []
+    for f in src.by_ext({'.kt', '.java', '.dart'}):
+        if any(a in f for a in app.logs_allow):
+            continue
+        if LOG_SKIP_PATH.search(f) or not ships(f):
+            continue
+        raw = src.read(f)
+        text = stripped(src, f) if f.endswith(('.kt', '.java')) else strip_plain(raw)
+        raw_lines = raw.splitlines()
+        for i, line in enumerate(text.splitlines(), 1):
+            if not line.strip():
+                continue
+            rl = raw_lines[i - 1] if i - 1 < len(raw_lines) else ''
+            if PEM.search(rl):
+                continue                      # writing PEM markers into a request is a feature
+            if DECL.search(line):
+                continue                      # a method declaration, not a call
+            hit = None
+            if re.search(r'\bLog\.[vdiew]\s*\(|\bLog\.wtf\s*\(', line):
+                hit = 'android.util.Log call'
+            elif re.search(r'\bSystem\.(?:out|err)\.print(?:ln)?\s*\(', line):
+                hit = 'System.out/err call'
+            elif re.search(r'\bTimber\.[a-z]\s*\(', line):
+                hit = 'Timber call'
+            elif re.search(r'\bXLog\.[a-z]\s*\(', line):
+                hit = 'XLog call'
+            elif re.search(r'\.printStackTrace\s*\(\s*\)', line):
+                hit = 'printStackTrace() call'
+            elif re.search(r'(?<![\w.])println\s*\(', line):
+                hit = 'println call'
+            if hit:
+                viol.append((f, i, hit))
+    if viol:
+        rep.add('logs', 'fail', viol, 'no log calls in code: Log.*, System.out/err, '
+                'printStackTrace(), println(), Timber')
+    else:
+        rep.add('logs', 'pass')
+
+
+def rule_nonnull(src, app, rep):
+    viol = []
+    allow_files = set()
+    allow_sites = set()
+    for a in app.nonnull_allow:
+        if ':' in a:
+            allow_sites.add(a)
+        else:
+            allow_files.add(a)
+    for f in src.by_ext({'.kt'}):
+        if f in allow_files or not ships(f):
+            continue
+        text = stripped(src, f)
+        for i, line in enumerate(text.splitlines(), 1):
+            if '!!' in line and '%s:%d' % (f, i) not in allow_sites:
+                viol.append((f, i, 'non-null assertion "!!"'))
+    if viol:
+        rep.add('nonnull', 'fail', viol, 'no "!!" outside reviewed, allow-listed sites')
+    else:
+        rep.add('nonnull', 'pass')
+
+
+def manifest_permissions(src, manifest):
+    text = src.read(manifest)
+    perms = []
+    for m in re.finditer(r'<uses-permission(?:-sdk-23)?\b[^>]*>', text, re.S):
+        tag = m.group(0)
+        if 'tools:node="remove"' in tag or 'tools:node=\'remove\'' in tag:
+            continue
+        nm = re.search(r'android:name="([^"]+)"', tag)
+        if nm:
+            perms.append(nm.group(1))
+    return sorted(set(perms))
+
+
+def rule_permissions(src, app, rep):
+    manifest = src.app_manifest()
+    if not manifest:
+        rep.add('permissions', 'fail', [(src.root, 0, 'no AndroidManifest.xml found')])
+        return
+    perms = manifest_permissions(src, manifest)
+    if app.permissions is None:
+        rep.add('permissions', 'skip', note='allowlist has no permission list yet; manifest has %d: %s'
+                % (len(perms), ', '.join(p.split('.')[-1] for p in perms)))
+        return
+    allowed = set(app.permissions)
+    extra = [p for p in perms if p not in allowed]
+    missing = [p for p in allowed if p not in perms]
+    viol = [(manifest, 0, 'permission not on the allowlist: %s' % p) for p in extra]
+    if viol:
+        rep.add('permissions', 'fail', viol,
+                '%d declared, %d allowed' % (len(perms), len(allowed)))
+    else:
+        note = '%d declared, all allow-listed' % len(perms)
+        if missing:
+            note += '; allow-listed but absent: ' + ', '.join(p.split('.')[-1] for p in missing)
+        rep.add('permissions', 'pass', note=note)
+
+
+def rule_internet(src, app, rep):
+    manifest = src.app_manifest()
+    if not manifest:
+        rep.add('internet', 'skip', note='no manifest')
+        return
+    has = 'android.permission.INTERNET' in manifest_permissions(src, manifest)
+    if has and not app.internet:
+        rep.add('internet', 'fail', [(manifest, 0, 'INTERNET permission on an app that must be offline')])
+    elif has:
+        rep.add('internet', 'pass', note='INTERNET allowed for this app')
+    else:
+        rep.add('internet', 'pass', note='no INTERNET permission')
+
+
+def rule_notification(src, app, rep):
+    manifest = src.app_manifest()
+    if not manifest:
+        rep.add('notification', 'skip', note='no manifest')
+        return
+    viol = []
+    perms = manifest_permissions(src, manifest)
+    if 'android.permission.POST_NOTIFICATIONS' in perms and app.notification != 'allowed':
+        viol.append((manifest, 0, 'POST_NOTIFICATIONS requested'))
+    for f in src.by_ext({'.kt', '.java'}):
+        if not ships(f):
+            continue
+        text = src.read(f)
+        for i, line in enumerate(text.splitlines(), 1):
+            if 'POST_NOTIFICATIONS' in line and app.notification != 'allowed':
+                viol.append((f, i, 'notification permission in code'))
+    if viol:
+        rep.add('notification', 'fail', viol, 'notification permission is allowed only for the apps on the list')
+    else:
+        rep.add('notification', 'pass')
+
+
+def rule_trackers(src, app, rep):
+    viol = []
+    for f in src.files:
+        low = f.lower()
+        if any(t in low for t in app.trackers_allow if isinstance(t, str)):
+            continue
+        if low.endswith('google-services.json') or low.endswith('googleservice-info.plist'):
+            viol.append((f, 0, 'analytics config file'))
+    for f in src.by_ext({'.gradle', '.kts', '.toml', '.properties'}):
+        if not ships(f):
+            continue
+        text = src.read(f).lower()
+        for i, line in enumerate(text.splitlines(), 1):
+            if not re.search(r'(implementation|api\(|compileOnly|runtimeOnly|classpath|kapt|ksp|id\()', line):
+                continue
+            for word in TRACKER_WORDS:
+                if word in line:
+                    viol.append((f, i, 'tracker dependency: %s' % word))
+                    break
+    for f in src.by_ext({'.xml'}):
+        if not f.endswith('AndroidManifest.xml'):
+            continue
+        text = src.read(f)
+        for i, line in enumerate(text.splitlines(), 1):
+            for word in TRACKER_MANIFEST:
+                if word in line:
+                    viol.append((f, i, 'tracker in manifest: %s' % word))
+                    break
+    for f in src.by_ext(set(CODE_EXT)):
+        text = src.read(f)
+        for m in re.finditer(r'AIza[0-9A-Za-z_\-]{35}', text):
+            line_no = line_of(text, m.start())
+            if line_allowed(app.trackers_allow, f, line_no):
+                continue
+            viol.append((f, line_no, 'Google API key'))
+    if viol:
+        rep.add('trackers', 'fail', viol, 'no analytics, crash reporting or ad SDKs')
+    else:
+        rep.add('trackers', 'pass')
+
+
+def rule_links(src, app, rep):
+    viol = []
+    for f in src.by_ext(set(CODE_EXT)):
+        if f.endswith(('.md', '.sh', '.yml', '.yaml', '.py', '.txt', '.cfg')):
+            continue
+        if not ships(f) or re.search(r'Test\.(kt|java|dart)$', f):
+            continue
+        raw_text = src.read(f)
+        text = strip_xml_comments(raw_text) if f.endswith('.xml') else raw_text
+        for i, line in enumerate(text.splitlines(), 1):
+            stripped = line.strip()
+            # comments are references, not links a user can tap
+            if stripped.startswith(('//', '*', '/*', '#', '<!--', ';')):
+                continue
+            # build tooling: maven repositories, plugin portals, SDK downloads
+            if re.search(r'maven|google\(\)|jitpack|gradlePluginPortal|repositories\s*\{|'
+                         r'downloadUrl|classpath|distributionUrl', line):
+                continue
+            if 'xmlns' in line and 'http' in line:
+                continue
+            for m in re.finditer(r'https?://[^\s"\'<>)\]]+', line):
+                url = m.group(0)
+                # a scheme with nothing addressable after it is not a link: "http://," in a
+                # protocol list, or a bare "https://" in a prompt string
+                if not re.search(r'[A-Za-z0-9]', url.split('://', 1)[1]):
+                    continue
+                if any(noise in url for noise in LINK_NOISE):
+                    continue
+                if any(allow in url for allow in app.links_allow):
+                    continue
+                viol.append((f, i, url[:120]))
+    if viol:
+        rep.add('links', 'fail', viol, 'no http/https links except the allow-listed ones')
+    else:
+        rep.add('links', 'pass')
+
+
+def rule_updates(src, app, rep):
+    viol = []
+    for f in src.by_ext({'.kt', '.java', '.xml', '.gradle', '.kts', '.dart'}):
+        if not ships(f) or re.search(r'(audit|gate|removal|check_source|gate_source)', f, re.I):
+            continue
+        text = src.read(f)
+        for i, line in enumerate(text.splitlines(), 1):
+            if any(a in line for a in app.updates_allow):
+                continue
+            for rx, label in UPDATE_PATTERNS:
+                if rx.search(line):
+                    viol.append((f, i, label))
+                    break
+    if viol:
+        rep.add('updates', 'fail', viol, 'no self-update code or store links')
+    else:
+        rep.add('updates', 'pass')
+
+
+
+def line_allowed(entries, path, line):
+    """Exact line-level allow: "path:line" or {"path","line","reason"}.
+
+    Deliberately exact - a path-only entry never matches here, so an allow can never
+    silence a whole file. Path fragments without a line number keep working for the
+    file-level tracker check, which is a different question.
+    """
+    for e in entries or []:
+        if isinstance(e, dict):
+            p_, ln = e.get('path'), e.get('line')
+            try:
+                ln = int(ln)
+            except (TypeError, ValueError):
+                continue
+        else:
+            s_ = str(e)
+            head, sep, tail = s_.rpartition(':')
+            if not sep or not tail.isdigit():
+                continue
+            p_, ln = head, int(tail)
+        if ln != line:
+            continue
+        if path == p_ or path.endswith('/' + p_):
+            return True
+    return False
+
+def rule_secrets(src, app, rep):
+    viol = []
+    # a key file can never be allow-listed: removing it is the only fix
+    allow = [a for a in app.secrets_allow
+             if not re.search(r'\.(jks|keystore|bks|p12|pfx)$', a, re.I)]
+    assets = {k: v for k, v in (app.keystore_assets or {}).items() if (v or '').strip()}
+    for f in src.files:
+        if SECRET_FILE.search(f):
+            # one narrow exception: a keystore shipped in assets as a feature, named
+            # by its exact path with a written reason. Everything else still fails.
+            if '/assets/' in f and any(f == k or f.endswith('/' + k) for k in assets):
+                continue
+            if any(a in f for a in allow):
+                continue
+            # a .pem/.crt/.cer is only a secret when it holds a private key. A certificate or a
+            # CA trust bundle is public material the app needs, not signing material.
+            if re.search(r'\.(pem|crt|cer)$', f, re.I) and 'PRIVATE KEY' not in src.read(f):
+                continue
+            viol.append((f, 0, 'signing material or key file in the source'))
+    for f in src.by_ext({'.gradle', '.kts', '.properties', '.toml', '.json', '.xml', '.yml', '.yaml', '.kt', '.java', '.py', '.txt', '.cfg'}):
+        text = src.read(f)
+        for i, line in enumerate(text.splitlines(), 1):
+            # line-level only: a path-only entry must never silence a file's secrets.
+            # a trackers_allow "path:line" entry covers the same exact line here, so one
+            # documented exemption clears both the tracker and the secrets check for a key.
+            if line_allowed(app.secrets_allow, f, i) or line_allowed(app.trackers_allow, f, i):
+                continue
+            for rx, label in SECRET_CONTENT:
+                if rx.search(line):
+                    viol.append((f, i, label))
+            m = PASSWORD_LINE.match(line)
+            if m:
+                value = m.group(2).strip()
+                # only a bare quoted string is a committed password; anything read from a
+                # properties file, a gradle property or the environment is not.
+                if re.fullmatch(r'"[^"]+"|\'[^\']+\'', value):
+                    viol.append((f, i, '%s set to a literal' % m.group(1)))
+    if viol:
+        rep.add('secrets', 'fail', viol, 'no keystore, signing password or API key in the source')
+    else:
+        rep.add('secrets', 'pass')
+
+
+def rule_secrets_apk(app, rep, apk):
+    if not apk:
+        rep.add('secrets_apk', 'skip', note='no --apk given')
+        return
+    import zipfile
+    viol = []
+    # the same narrow exception as the source rule: a keystore shipped in assets as a
+    # feature, named by its exact path in keystore_assets with a reason. The allowlist
+    # entry is a repo path (app/src/main/assets/debug.keystore); the APK entry is
+    # assets/debug.keystore, so the entry must end with the APK path.
+    assets = {k: v for k, v in (app.keystore_assets or {}).items() if (v or '').strip()}
+    try:
+        with zipfile.ZipFile(apk) as zf:
+            for info in zf.infolist():
+                name = info.filename
+                if not SECRET_FILE.search(name):
+                    continue
+                if name.startswith('assets/') and any(
+                        k == name or k.endswith('/' + name) for k in assets):
+                    continue
+                viol.append((apk, 0, 'key material in the APK: %s' % name))
+    except (OSError, zipfile.BadZipFile) as exc:
+        rep.add('secrets_apk', 'fail', [(apk, 0, 'cannot read APK: %s' % exc)])
+        return
+    if viol:
+        rep.add('secrets_apk', 'fail', viol)
+    else:
+        rep.add('secrets_apk', 'pass')
+
+
+# The rule is about one thing: the app checking its own signature against a pinned value,
+# which is what warns about a re-signed build. Reading other packages' signatures, comparing
+# an installed package with a candidate APK before install, verifying a downloaded pack or
+# plugin, or inspecting an APK the user opened, is a feature and must pass.
+# Only explicit forms count as "this app". A bare `packageName` is usually a parameter
+# naming some other app (AppOpsEngine.loadAppDetails(context, packageName) is exactly that).
+OWN_PACKAGE = re.compile(r'getPackageInfo\s*\(\s*(?:[^,()]*getPackageName\(\s*\)'
+                         r'|[^,()]*(?:context|ctx|activity|applicationContext|requireContext\(\)'
+                         r'|requireActivity\(\)|getContext\(\))\.packageName'
+                         r'|[^,()]*\bthis\.packageName)')
+SIG_READ = re.compile(r'GET_SIGNATURES|GET_SIGNING_CERTIFICATES|\bsignatures\b|\bsigningInfo\b|'
+                      r'apkContentsSigners|signatureHash|checkSignature|verifySignature')
+PINNED_CERT = re.compile(r'"(?:MII[A-Za-z0-9+/=]{20,})"')
+HASH_LITERAL = re.compile(r'"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){15,}"|"[0-9A-Fa-f]{40,}"')
+
+
+def rule_sigcheck(src, app, rep):
+    viol = []
+    allow = app.sigcheck_allow or {}
+    for f in src.by_ext({'.kt', '.java'}):
+        if not ships(f) or re.search(r'apksig|V4Scheme|V2Scheme|V3Scheme', f):
+            continue
+        text = src.read(f)
+        lines = text.splitlines()
+        for i, line in enumerate(lines, 1):
+            hit = None
+            if OWN_PACKAGE.search(line) and SIG_READ.search(line):
+                hit = 'signature read of the app\'s own package'
+            elif OWN_PACKAGE.search(line):
+                window = ' '.join(lines[i - 1:i + 2])
+                if SIG_READ.search(window):
+                    hit = 'signature read of the app\'s own package'
+            if not hit and PINNED_CERT.search(line) and SIG_READ.search(' '.join(lines[max(0, i - 3):i + 2])):
+                hit = 'pinned certificate compared with a signature'
+            if not hit and HASH_LITERAL.search(line) and re.search(r'signature|sha-?256|cert', line, re.I):
+                hit = 'pinned hash compared with a signature'
+            if hit:
+                key = '%s:%d' % (f, i)
+                if key in allow or f in allow:
+                    continue
+                viol.append((f, i, hit))
+    if viol:
+        rep.add('sigcheck', 'fail', viol, 'no check of the app\'s own signature against a pinned value')
+    else:
+        rep.add('sigcheck', 'pass')
+
+
+def rule_lint(src, app, rep, lint_xml):
+    if not lint_xml:
+        rep.add('lint', 'skip', note='pass --lint-xml from the build to check it')
+        return
+    try:
+        root = ET.parse(lint_xml).getroot()
+    except (OSError, ET.ParseError) as exc:
+        rep.add('lint', 'fail', [(lint_xml, 0, 'cannot read lint report: %s' % exc)])
+        return
+    errors, warnings = [], []
+    for issue in root.iter('issue'):
+        sev = issue.get('severity')
+        loc = issue.find('location')
+        path = loc.get('file') if loc is not None else ''
+        line = int(loc.get('line', 0)) if loc is not None and loc.get('line', '').isdigit() else 0
+        entry = (path, line, '%s: %s' % (issue.get('id'), issue.get('message', '')[:120]))
+        if sev == 'Error' or sev == 'Fatal':
+            errors.append(entry)
+        elif sev == 'Warning':
+            warnings.append(entry)
+    if errors:
+        rep.add('lint', 'fail', errors, '%d warnings reported, not suppressed' % len(warnings))
+    else:
+        rep.add('lint', 'pass', note='0 errors, %d warnings reported' % len(warnings))
+
+
+TEXTY = ('TextView', 'AppCompatTextView', 'MaterialTextView', 'MaterialButton',
+         'AppCompatButton', 'Button', 'EditText', 'TextInputEditText', 'Switch',
+         'MaterialSwitch', 'CheckBox', 'RadioButton')
+
+
+def subtree_label(el):
+    """True when this view, or anything under it, carries something a screen reader can read.
+
+    A clickable row whose title TextView is filled by an adapter has no static text, but the
+    text view is there and carries an id: the label exists at bind time. A clickable frame
+    with only an icon and nothing else has no label anywhere and stays a finding.
+    """
+    if el.attrib.get(ANDROID_NS + 'contentDescription'):
+        return True
+    if el.attrib.get(ANDROID_NS + 'text') or el.attrib.get(ANDROID_NS + 'hint'):
+        return True
+    if el.attrib.get(TOOLS_NS + 'text'):
+        return True
+    tag = el.tag.split('}')[-1]
+    if tag in TEXTY and el.attrib.get(ANDROID_NS + 'id'):
+        return True
+    for child in el:
+        if subtree_label(child):
+            return True
+    return False
+
+
+def rule_a11y(src, app, rep):
+    viol = []
+    for f in src.files:
+        if not re.search(r'/res/layout[^/]*/.*\.xml$', f) or not ships(f):
+            continue
+        try:
+            root = ET.fromstring(src.read(f))
+        except ET.ParseError:
+            continue
+        for el in root.iter():
+            tag = el.tag.split('}')[-1]
+            attrs = el.attrib
+            clickable = attrs.get(ANDROID_NS + 'clickable') == 'true' or ANDROID_NS + 'onClick' in attrs
+            icon = tag in ('ImageButton',) or (tag == 'ImageView' and clickable)
+            if not clickable and not icon:
+                continue
+            if attrs.get(TOOLS_NS + 'ignore') and 'ContentDescription' in attrs.get(TOOLS_NS + 'ignore', ''):
+                continue
+            if attrs.get(ANDROID_NS + 'importantForAccessibility') == 'no':
+                continue
+            if subtree_label(el):
+                continue
+            viol.append((f, 0, '<%s> clickable with nothing readable in it' % tag))
+    for f in src.by_ext({'.kt'}):
+        if not ships(f):
+            continue
+        raw = src.read(f)
+        if 'Icon(' not in raw:
+            continue
+        text = stripped(src, f)
+        for m in re.finditer(r'\bIcon\s*\(', text):
+            start = m.end()
+            depth, i = 1, start
+            while i < len(text) and depth:
+                if text[i] == '(':
+                    depth += 1
+                elif text[i] == ')':
+                    depth -= 1
+                i += 1
+            block = raw[start:i]
+            if 'contentDescription' in block:
+                continue
+            args = split_args(block)
+            if len(args) >= 2:      # Icon(image, contentDescription) - named, or null = decorative
+                continue
+            line = line_of(text, m.start())
+            if any('%s:%d' % (f, line) in a or a in f for a in app.a11y_allow):
+                continue
+            viol.append((f, line, 'Icon( without contentDescription'))
+    if viol:
+        rep.add('a11y', 'fail', viol, 'every clickable control carries a label, its own or one in its subtree')
+    else:
+        rep.add('a11y', 'pass')
+
+
+# ---------------------------------------------------------------- runner
+
+
+def tree_source_count(src):
+    """How many Kotlin/Java files a source tree actually holds."""
+    n = 0
+    for root, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if d not in ('.git', 'build', 'node_modules')]
+        for name in files:
+            if name.endswith(('.kt', '.java')):
+                n += 1
+    return n
+
+
+def archive_source_count(path):
+    """How many Kotlin/Java files an archive holds, or None if unreadable."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return sum(1 for n in zf.namelist() if n.endswith(('.kt', '.java')))
+    except Exception:
+        return None
+
+def tree_application_id(src):
+    """The applicationId declared by the app module of a source tree, or None."""
+    import glob as _glob
+    cands = []
+    for root, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if d not in ('.git', 'build', 'node_modules')]
+        for name in files:
+            if name in ('build.gradle', 'build.gradle.kts'):
+                cands.append(os.path.join(root, name))
+        if len(cands) > 60:
+            break
+    # the app module's own build file wins: a tree can carry sub-projects (an embedded
+    # scrcpy server, a helper module) that declare their own applicationId, and walking
+    # in directory order used to return the sub-project's id and call the tree wrong
+    cands.sort(key=lambda q: (os.path.dirname(q) != os.path.join(src, 'app'),
+                              os.path.dirname(q).count(os.sep), q))
+    for path in cands:
+        try:
+            with open(path, encoding='utf-8', errors='replace') as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        m = re.search(r'applicationId\s*=?\s*"([^"]+)"', text)
+        if m:
+            return m.group(1)
+    return None
+
+
+def load_allowlist(path):
+    with open(path, 'r', encoding='utf-8') as fh:
+        data = json.load(fh)
+    apps = {}
+    for key, entry in data.get('apps', {}).items():
+        apps[key] = App(key, entry)
+    return data, apps
+
+
+def default_allowlist():
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(here, 'rules-allowlist.json')
+
+
+RULE_ORDER = ['locales', 'locale_filter', 'locale_config', 'locales_apk', 'arabic', 'hardcoded', 'logs',
+              'nonnull', 'internet', 'trackers', 'links', 'updates', 'secrets', 'secrets_apk',
+              'sigcheck', 'permissions', 'notification', 'lint', 'a11y']
+
+
+def run(app, source, apk, aapt2, lint_xml, max_report, quiet=False):
+    rep = Report()
+    rep.source_files = tree_source_count(source)
+    src = Source(source)
+    rule_locales_source(src, app, rep)
+    rule_locales_apk(app, rep, apk, aapt2)
+    rule_locale_filter(src, app, rep)
+    rule_locale_config(src, app, rep)
+    rule_arabic(src, app, rep)
+    rule_hardcoded(src, app, rep)
+    rule_logs(src, app, rep)
+    rule_nonnull(src, app, rep)
+    rule_internet(src, app, rep)
+    rule_trackers(src, app, rep)
+    rule_links(src, app, rep)
+    rule_updates(src, app, rep)
+    rule_secrets(src, app, rep)
+    rule_secrets_apk(app, rep, apk)
+    rule_sigcheck(src, app, rep)
+    rule_permissions(src, app, rep)
+    rule_notification(src, app, rep)
+    rule_lint(src, app, rep, lint_xml)
+    rule_a11y(src, app, rep)
+    if not quiet:
+        print_app_report(app, rep, max_report)
+    # a safety net: every rule gets a row even if a code path forgot to record one
+    for rule in RULE_ORDER:
+        if rule not in rep.rules:
+            rep.add(rule, 'skip', note='rule did not report')
+    return rep
+
+
+def print_app_report(app, rep, max_report):
+    print('')
+    print('=' * 78)
+    print('%s  (%s %s)' % (app.name, app.repo, app.version))
+    print('=' * 78)
+    # every rule that ran gets a row, including one added after this list was written:
+    # a rule nobody can see in a passing report is a rule people stop trusting
+    order = list(RULE_ORDER) + [r for r in rep.rules if r not in RULE_ORDER]
+    for rule in order:
+        if rule not in rep.rules:
+            continue
+        r = rep.rules[rule]
+        mark = {'pass': 'PASS', 'fail': 'FAIL', 'skip': 'SKIP'}[r['status']]
+        line = '  %-14s %-4s' % (rule, mark)
+        if r['status'] == 'fail':
+            line += ' %d violation(s)' % r['count']
+        elif r['note']:
+            line += ' ' + r['note']
+        print(line)
+        if r['status'] == 'fail':
+            if r['note']:
+                print('                 ' + r['note'])
+            for path, ln, msg in r['violations'][:max_report]:
+                where = '%s:%d' % (path, ln) if ln else path
+                print('                 %s  %s' % (where, msg))
+            if r['count'] > max_report:
+                print('                 ... and %d more' % (r['count'] - max_report))
+    failed = rep.failed()
+    print('')
+    if failed:
+        print('RESULT: FAIL (%s)' % ', '.join(failed))
+    else:
+        print('RESULT: PASS')
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description="Ahmed's rules gate for every app build.")
+    ap.add_argument('--app', help='app key from the allowlist')
+    ap.add_argument('--source', help='path to the source tree to check')
+    ap.add_argument('--apk', help='built APK to check as well')
+    ap.add_argument('--aapt2', help='path to aapt2, needed with --apk')
+    ap.add_argument('--lint-xml', help='lint results XML produced by the build')
+    ap.add_argument('--allowlist', default=None, help='path to rules-allowlist.json')
+    ap.add_argument('--json', dest='json_out', help='write the machine-readable report here')
+    ap.add_argument('--archive', help='source archive the tree came from; refuses a partial extraction')
+    ap.add_argument('--list-apps', action='store_true', help='print the allowlist keys and exit')
+    ap.add_argument('--max-report', type=int, default=15, help='violations printed per rule')
+    ap.add_argument('--quiet', action='store_true')
+    args = ap.parse_args(argv)
+
+    allow_path = args.allowlist or default_allowlist()
+    if not os.path.exists(allow_path):
+        print('allowlist not found: %s' % allow_path, file=sys.stderr)
+        return 2
+    data, apps = load_allowlist(allow_path)
+
+    if args.list_apps:
+        for key in sorted(apps):
+            a = apps[key]
+            print('%-24s %-45s %s' % (key, a.repo, a.version))
+        return 0
+
+    if not args.app or not args.source:
+        ap.print_help()
+        return 2
+    if args.app not in apps:
+        print('unknown app "%s"; run --list-apps' % args.app, file=sys.stderr)
+        return 2
+    if not os.path.isdir(args.source):
+        print('source tree not found: %s' % args.source, file=sys.stderr)
+        return 2
+
+    # identity guard: --app and --source are independent inputs, so a valid app name with
+    # another app's tree used to run happily and report that app's numbers. If the allowlist
+    # entry knows its applicationId, the tree must carry the same one.
+    want = getattr(apps[args.app], 'application_id', None)
+    if want:
+        got = tree_application_id(args.source)
+        if got and got != want:
+            print('wrong source tree for "%s": expected applicationId %s, tree has %s (%s)'
+                  % (args.app, want, got, args.source), file=sys.stderr)
+            return 2
+        if not got:
+            print('warning: could not read applicationId from %s; identity not verified'
+                  % args.source, file=sys.stderr)
+
+    # completeness guard: an interrupted extraction leaves a tree that looks normal and
+    # silently under-reports. Compare the tree against the archive it came from.
+    if getattr(args, 'archive', None):
+        want_n = archive_source_count(args.archive)
+        got_n = tree_source_count(args.source)
+        if want_n is not None and got_n != want_n:
+            print('incomplete source tree: archive has %d Kotlin/Java files, tree has %d (%s). '
+                  'Re-extract before reporting.' % (want_n, got_n, args.source), file=sys.stderr)
+            return 2
+
+    rep = run(apps[args.app], args.source, args.apk, args.aapt2,
+              args.lint_xml, args.max_report, args.quiet)
+
+    if args.json_out:
+        with open(args.json_out, 'w', encoding='utf-8') as fh:
+            json.dump(rep.to_json(apps[args.app]), fh, ensure_ascii=False, indent=2)
+
+    return 1 if rep.failed() else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

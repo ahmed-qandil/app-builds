@@ -1,0 +1,41 @@
+# English text that may stay written inside XML, one value per line, reason after #.
+# Only real placeholders belong here: design-time sample text and technical values that
+# the app replaces at runtime. Everything else written in a layout, menu or preference
+# file is UI copy and has to be a string resource, so it fails the gate.
+Long              # design-time sample for a size selector (Size.LONG / MEDIUM / SHORT enum labels), replaced by the real value at runtime
+TextView          # design-time sample for a method-list row; the adapter fills in the real signature
+Medium Text       # design-time sample text for an editor completion row; the adapter replaces it with the real candidate
+# OpenHub: design-time sample text in adapter item layouts. Every one of these is replaced
+# at bind time (the repository, issue, commit, event, comment and profile rows), and the
+# approved change list for 3.19.0-ar6 says to leave them as they are.
+OpenHub                      # sample repository name in the item rows, replaced by the adapter
+OpenHub description          # sample repository description, replaced by the adapter
+An android client for GitHub. # sample repository description in the nav header, replaced at runtime
+CommitFilesFragment.java     # sample file name in the commit-files row, replaced by the adapter
+Rays yu                      # sample user name in the profile header, replaced at runtime
+ThirtyDegreesRay             # sample user login in the trace rows, replaced by the adapter
+owner                        # sample repository owner, replaced by the adapter
+3 hours ago                  # sample timestamp, replaced by the adapter
+# 27 Dec 2026: a library that ships a dialog layout (layout/custom_dialog, stored as res/_y.xml)
+# writes its button label as a literal: RelativeLayout > Button @id/dialog_button, android:text=" Ok ".
+# The same file is in Termux, PyRunner, PyRunner2 and ZTE Router. Checked in each APK's dex:
+#   Termux 0 references, PyRunner 0, PyRunner2 0 - nothing inflates that layout, so no reader
+#   ever sees the text; only ZTE Router's code opens it (2 id references + 1 by name).
+# An entry may be scoped to one layout as `layout/name :: text`; the line below uses that form,
+# so an Ok written by any other app in its own layout is still caught.
+layout/custom_dialog :: Ok    # dead library dialog layout (res/_y.xml), never inflated by the app - scoped to this layout so a real Ok button elsewhere still fails
+layout/feature_item :: Feature Title          # design-time sample for a feature row; the code sets feature_title at runtime (id referenced in dex, the row layout itself is never inflated)
+layout/feature_item :: Feature description    # design-time sample for a feature row; the code sets feature_desc at runtime (id referenced in dex)
+layout/activity_main :: ⚡ Turbo IMS           # the app's own name shown as the header title; app names stay English
+
+# Shizuku Next 14.0.48-ar1: the release build runs R8 with shrinkResources, so AAPT2 stores
+# every layout under the same placeholder name (layout/0_resource_name_obfuscated) and the
+# gate cannot tell a library layout from the app's own by name. Three literals turn up there
+# and none of them is in the app's own ten layouts (checked in manager/src/main/res/layout):
+#   text="EditText", text="Hide Ime", text=" Ok " - all three come from a library layout the
+# app never writes, and the app's own layouts contain no text attribute with these values.
+# Scoped to the layout name and the exact value, so any other English literal in any layout,
+# the app's own included, still fails the gate.
+layout/0_resource_name_obfuscated :: EditText   # library layout; placeholder field label, not the app's copy
+layout/0_resource_name_obfuscated :: Hide Ime   # library layout; keyboard control label, not the app's copy
+layout/0_resource_name_obfuscated :: Ok         # library layout; dialog button label, not the app's copy
