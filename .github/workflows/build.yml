@@ -103,6 +103,9 @@ jobs:
             echo "no in-tree source gate for $APP_KEY" | tee "$GITHUB_WORKSPACE/source-gate.log"
           fi
 
+      - name: Symbols the code names
+        run: python3 symbols.py --source src
+
       - name: Suppression inventory
         run: |
           set -euo pipefail
