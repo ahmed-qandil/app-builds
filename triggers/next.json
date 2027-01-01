@@ -1,1 +1,6 @@
-{"app": "stop", "ref": "source-1.0.0-ar4", "publish": true, "release_tag": "v1.0.0-ar4", "attempt": 5}
+{
+ "app": "netforce",
+ "ref": "source-1.0.5-ar1",
+ "publish": true,
+ "release_tag": "v1.0.5-ar1"
+}
