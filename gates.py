@@ -22,7 +22,11 @@ def badging(aapt2, apk):
     m = re.search(r"targetSdkVersion:'(\d+)'", out)
     meta['targetSdk'] = m.group(1) if m else '?'
     m = re.search(r'^locales: (.*)$', out, re.M)
-    meta['locales'] = ' '.join(sorted({t.strip().strip("'") for t in m.group(1).split()})) if m else '?'
+    tags = set()
+    for t in (m.group(1).split() if m else []):
+        t = t.strip().strip("'")
+        tags.add('default' if t == '--_--' else t)
+    meta['locales'] = ', '.join(sorted(tags)) or '?'
     return meta
 
 
@@ -35,6 +39,7 @@ def main():
     ap.add_argument('--lint-xml')
     ap.add_argument('--test-results')
     ap.add_argument('--suppressions')
+    ap.add_argument('--tag', default='')
     ap.add_argument('--out', required=True)
     args = ap.parse_args()
 
@@ -46,7 +51,8 @@ def main():
                  f"versionName {meta.get('versionName')}")
     lines.append(f"SDK:       minSdk {meta['minSdk']}, targetSdk {meta['targetSdk']}")
     lines.append(f"Locales:   {meta['locales']} (the default set plus Arabic)")
-    lines.append(f"APK:       {os.path.basename(args.apk)}, {os.path.getsize(args.apk)} bytes, unsigned")
+    apk_name = f"{args.tag}-unsigned.apk" if args.tag else os.path.basename(args.apk)
+    lines.append(f"APK:       {apk_name}, {os.path.getsize(args.apk)} bytes, unsigned")
     lines.append("")
 
     if args.lint_xml and os.path.exists(args.lint_xml):
@@ -71,9 +77,13 @@ def main():
 
     lines.append("")
     if args.suppressions and os.path.exists(args.suppressions):
-        text = open(args.suppressions, encoding='utf-8').read().strip().splitlines()
-        lines.append("Suppressions (every one, with its reason):")
-        lines.extend('  ' + l.strip() for l in text)
+        text = [l.strip() for l in open(args.suppressions, encoding='utf-8').read().splitlines() if l.strip()]
+        if len(text) == 1 and text[0].startswith('suppressions:'):
+            lines.append(f"Suppressions: {text[0].split(':', 1)[1].strip() or '0'} "
+                         "(no file-wide or project-wide rule is turned off anywhere)")
+        else:
+            lines.append("Suppressions (every one, with its reason):")
+            lines.extend('  ' + l for l in text)
     else:
         lines.append("Suppressions: none recorded")
 

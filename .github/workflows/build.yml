@@ -172,7 +172,7 @@ jobs:
         run: |
           set -euo pipefail
           AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
-          python3 gates.py --app "$APP_KEY" --ref "$APP_REF_IN" --apk "$APK" --aapt2 "$AAPT2" \
+          python3 gates.py --app "$APP_KEY" --ref "$APP_REF_IN" --apk "$APK" --aapt2 "$AAPT2" --tag "$APP_TAG_IN" \
             --lint-xml "$GITHUB_WORKSPACE/lint-results-release.xml" \
             --test-results "$GITHUB_WORKSPACE/src/app/build/test-results" \
             --suppressions "$GITHUB_WORKSPACE/suppressions.txt" \
