@@ -1024,7 +1024,8 @@ def rule_permissions(src, app, rep):
         rep.add('permissions', 'skip', note='allowlist has no permission list yet; manifest has %d: %s'
                 % (len(perms), ', '.join(p.split('.')[-1] for p in perms)))
         return
-    allowed = set(app.permissions)
+    # an entry is a bare permission, or {"permission": ..., "why": ...}
+    allowed = set(e['permission'] if isinstance(e, dict) else e for e in app.permissions)
     extra = [p for p in perms if p not in allowed]
     missing = [p for p in allowed if p not in perms]
     viol = [(manifest, 0, 'permission not on the allowlist: %s' % p) for p in extra]
@@ -1032,7 +1033,10 @@ def rule_permissions(src, app, rep):
         rep.add('permissions', 'fail', viol,
                 '%d declared, %d allowed' % (len(perms), len(allowed)))
     else:
+        whys = [e for e in app.permissions if isinstance(e, dict)]
         note = '%d declared, all allow-listed' % len(perms)
+        if whys:
+            note += ' (' + '; '.join('%s: %s' % (e['permission'].split('.')[-1], e.get('why', '')) for e in whys) + ')'
         if missing:
             note += '; allow-listed but absent: ' + ', '.join(p.split('.')[-1] for p in missing)
         rep.add('permissions', 'pass', note=note)

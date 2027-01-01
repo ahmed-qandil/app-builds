@@ -363,13 +363,73 @@
    "version": "v4.8.6-ar3",
    "internet": true,
    "notification_permission": "denied",
-   "permissions": null,
+   "permissions": [
+    {
+     "permission": "android.permission.INSTALL_PACKAGES",
+     "why": "installing the APK the user picked is the app's function"
+    },
+    {
+     "permission": "android.permission.DELETE_PACKAGES",
+     "why": "uninstalling an app from the app's own list is the same function"
+    }
+   ],
    "arabic_missing_ok": [],
    "hardcoded_ok": [],
    "logs_allow": [],
    "nonnull_allow": [],
-   "links_allow": [],
-   "updates_allow": [],
+   "links_allow": [
+    {
+     "link": "https://api.auroraoss.com/v1/",
+     "why": "the store API this client talks to; without it there is no app"
+    },
+    {
+     "link": "https://play.google.com/store/apps/details?id=",
+     "why": "the share link for the app the user is looking at"
+    },
+    {
+     "link": "https://reports.exodus-privacy.eu.org/analysis/submit/#",
+     "why": "Exodus tracker report page opened from a tracker's detail"
+    },
+    {
+     "link": "https://reports.exodus-privacy.eu.org/reports/",
+     "why": "Exodus report lookup that fills the app's tracker list"
+    },
+    {
+     "link": "https://plexus.techlore.tech/api/v1/apps",
+     "why": "Techlore Plexus ratings API for an app's privacy rating"
+    },
+    {
+     "link": "https://plexus.techlore.tech/?q=",
+     "why": "Plexus rating page for an app, opened from its details"
+    },
+    {
+     "link": "https://auroraoss.com/api/auth",
+     "why": "the dispenser the app gets an anonymous session from"
+    },
+    {
+     "link": "https://auroraoss.com/",
+     "why": "the dispenser's own site, linked from the dispenser list row"
+    },
+    {
+     "link": "http://www.google.com/analytics/",
+     "why": "the tracker signature the app matches to name a tracker, not a request it makes"
+    },
+    {
+     "link": "https://accounts.google.com/EmbeddedSetup",
+     "why": "Google's own embedded sign-in page, opened only when the user signs in with a real account"
+    },
+    {
+     "link": "https://android.clients.google.com/auth",
+     "why": "Google's auth endpoint for the account the user signs in with"
+    },
+    {
+     "link": "https://www.googleapis.com/auth/googleplay",
+     "why": "the OAuth scope name the app asks Google for"
+    }
+   ],
+   "updates_allow": [
+    "https://play.google.com/store/apps/details?id="
+   ],
    "secrets_allow": [],
    "a11y_allow": [],
    "trackers_allow": [],
