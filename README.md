@@ -1,4 +1,4 @@
-# public-build
+# app-builds
 
 Tooling only. This repository holds the gate stack and the build workflows; it
 never holds a build input or a build output.
