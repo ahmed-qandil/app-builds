@@ -541,6 +541,46 @@ AGP_CONFLICT = ('When localeFilters are specified, resourceConfigurations cannot
                 'qualifiers')
 
 
+
+def strip_comments(text):
+    """Blank out // and /* */ comments, keeping every offset and line break intact.
+
+    A comment that mentions localeFilters is not a filter, and a commented-out one is not
+    a filter either. Offsets are preserved so reported line numbers still point at the code.
+    """
+    out = list(text)
+    i, n, quote = 0, len(text), None
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == '\\' and i + 1 < n:
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in ('"', "'"):
+            quote = c
+            i += 1
+            continue
+        if c == '/' and i + 1 < n and text[i + 1] == '/':
+            while i < n and text[i] != '\n':
+                out[i] = ' '
+                i += 1
+            continue
+        if c == '/' and i + 1 < n and text[i + 1] == '*':
+            j = text.find('*/', i + 2)
+            j = n if j < 0 else j + 2
+            while i < j:
+                if text[i] != '\n':
+                    out[i] = ' '
+                i += 1
+            continue
+        i += 1
+    return ''.join(out)
+
+
 def _gradle_tokens(text, keyword):
     """Quoted tokens assigned to a gradle property, in either the block or the list form."""
     toks = set()
@@ -578,7 +618,7 @@ def rule_locale_filter(src, app, rep):
         # a vendored sub-project's filter says nothing about what our app packages
         if re.search(r'(^|/)(third_party|libs|vendor|libraries)/', f):
             continue
-        text = src.read(f)
+        text = strip_comments(src.read(f))
         for i, line in enumerate(text.splitlines(), 1):
             if 'localeFilters' in line:
                 lf_sites.append((f, i))
@@ -648,7 +688,7 @@ def rule_locale_config(src, app, rep):
             continue
         if re.search(r'(^|/)(third_party|libs|vendor|libraries)/', f):
             continue
-        text = src.read(f)
+        text = strip_comments(src.read(f))
         # only AGP's own androidResources block counts: some trees define a plugin
         # property of the same name (Shizuku's build has generateRes/generateLocaleConfig
         # in its own extension), and that is a different switch entirely
