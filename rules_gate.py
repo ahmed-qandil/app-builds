@@ -495,6 +495,48 @@ def rule_xml_wellformed(src, app, rep):
         rep.add('xml_wellformed', 'pass', note='%d XML file(s) parse' % len(src.by_ext({'.xml'})))
 
 
+def rule_launcher_exception(src, app, rep):
+    """A module that switched the launcher check off must stay a module without a launcher.
+
+    MissingLeanbackLauncher asks "where is your TV launcher", and a library module's honest
+    answer is "not this module's question". That exception is only honest while the module
+    really has no launcher and while the launcher the app does use is still declared somewhere
+    in the tree, so both halves are checked here instead of being remembered.
+    """
+    off = []
+    for rel in src.files:
+        if not rel.endswith('build.gradle'):
+            continue
+        text = src.read(rel)
+        if 'MissingLeanbackLauncher' in text:
+            off.append(rel.rsplit('/build.gradle', 1)[0])
+    has_leanback = any('LEANBACK_LAUNCHER' in src.read(m) for m in src.manifests())
+    if not has_leanback:
+        rep.add('launcher_exception', 'fail',
+                violations=[('AndroidManifest.xml', 0,
+                             'no manifest in the tree declares LEANBACK_LAUNCHER, so the reason '
+                             'written for the switched-off launcher check is no longer true')],
+                note='the tree has no TV launcher at all')
+        return
+    violations = []
+    for module in off:
+        for m in src.manifests():
+            if not m.startswith(module + '/'):
+                continue
+            text = src.read(m)
+            if 'LEANBACK_LAUNCHER' in text or 'category.LAUNCHER' in text:
+                violations.append((m, 0,
+                                   'this module now declares a launcher, so the launcher check '
+                                   'must be switched back on in %s/build.gradle' % module))
+    if violations:
+        rep.add('launcher_exception', 'fail', violations=violations,
+                note='%d module(s) carry a launcher with the check switched off' % len(violations))
+    else:
+        rep.add('launcher_exception', 'pass',
+                note='%d library module(s) have the launcher check off and none declares a launcher; '
+                     'the tree declares LEANBACK_LAUNCHER' % len(off))
+
+
 def rule_locales_source(src, app, rep):
     bad = []
     allowed = {'ar', 'en'}
@@ -1539,7 +1581,7 @@ def default_allowlist():
     return os.path.join(here, 'rules-allowlist.json')
 
 
-RULE_ORDER = ['xml_wellformed', 'locales', 'locale_filter', 'locale_config', 'locales_apk', 'arabic',
+RULE_ORDER = ['xml_wellformed', 'launcher_exception', 'locales', 'locale_filter', 'locale_config', 'locales_apk', 'arabic',
               'hardcoded', 'logs', 'nonnull', 'internet', 'trackers', 'links', 'updates', 'secrets',
               'secrets_apk', 'sigcheck', 'permissions', 'notification', 'lint', 'a11y']
 
@@ -1549,6 +1591,7 @@ def run(app, source, apk, aapt2, lint_xml, max_report, quiet=False):
     rep.source_files = tree_source_count(source)
     src = Source(source)
     rule_xml_wellformed(src, app, rep)
+    rule_launcher_exception(src, app, rep)
     rule_locales_source(src, app, rep)
     rule_locales_apk(app, rep, apk, aapt2)
     rule_locale_filter(src, app, rep)
