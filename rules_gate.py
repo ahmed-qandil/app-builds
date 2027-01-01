@@ -471,6 +471,30 @@ def apk_locales(apk_path):
                 langs.add(lang)
     return langs
 
+def rule_xml_wellformed(src, app, rep):
+    """Every XML the tree ships must parse.
+
+    A layout with an unclosed tag is not a style problem: the resource step fails and
+    nothing compiles. A text-level rule that looks for attributes cannot see it, and a
+    build is a slow way to find out, so the tree is parsed here first.
+    """
+    bad = []
+    for rel in src.by_ext({'.xml'}):
+        path = os.path.join(src.root, rel)
+        try:
+            ET.parse(path)
+        except ET.ParseError as e:
+            line = getattr(e, 'position', (0, 0))[0]
+            bad.append((rel, line, str(e).replace('\n', ' ')))
+        except OSError:
+            continue
+    if bad:
+        rep.add('xml_wellformed', 'fail', violations=bad,
+                note='%d XML file(s) do not parse; the build stops at the resource step' % len(bad))
+    else:
+        rep.add('xml_wellformed', 'pass', note='%d XML file(s) parse' % len(src.by_ext({'.xml'})))
+
+
 def rule_locales_source(src, app, rep):
     bad = []
     allowed = {'ar', 'en'}
@@ -1515,15 +1539,16 @@ def default_allowlist():
     return os.path.join(here, 'rules-allowlist.json')
 
 
-RULE_ORDER = ['locales', 'locale_filter', 'locale_config', 'locales_apk', 'arabic', 'hardcoded', 'logs',
-              'nonnull', 'internet', 'trackers', 'links', 'updates', 'secrets', 'secrets_apk',
-              'sigcheck', 'permissions', 'notification', 'lint', 'a11y']
+RULE_ORDER = ['xml_wellformed', 'locales', 'locale_filter', 'locale_config', 'locales_apk', 'arabic',
+              'hardcoded', 'logs', 'nonnull', 'internet', 'trackers', 'links', 'updates', 'secrets',
+              'secrets_apk', 'sigcheck', 'permissions', 'notification', 'lint', 'a11y']
 
 
 def run(app, source, apk, aapt2, lint_xml, max_report, quiet=False):
     rep = Report()
     rep.source_files = tree_source_count(source)
     src = Source(source)
+    rule_xml_wellformed(src, app, rep)
     rule_locales_source(src, app, rep)
     rule_locales_apk(app, rep, apk, aapt2)
     rule_locale_filter(src, app, rep)
