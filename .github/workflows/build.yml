@@ -27,6 +27,11 @@ on:
         required: false
         type: boolean
         default: false
+      java:
+        description: 'JDK the app builds with'
+        required: false
+        type: string
+        default: '21'
 
 permissions:
   contents: read
@@ -50,6 +55,7 @@ jobs:
             # requests can never be confused for each other
             FILE=triggers/next.json
             test -f "$FILE" || { echo "no trigger file in this push"; exit 1; }
+            echo "APP_JAVA=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('java','21'))" "$FILE")" >> "$GITHUB_ENV"
             echo "trigger: $FILE"
             python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print('APP_KEY_IN='+d['app']); print('APP_REF_IN='+d['ref']); print('APP_TAG_IN='+d.get('release_tag','')); print('APP_PUBLISH_IN='+('true' if d.get('publish') else 'false'))" "$FILE" >> "$GITHUB_ENV"
           else
@@ -58,6 +64,7 @@ jobs:
               echo "APP_REF_IN=${{ inputs.ref }}"
               echo "APP_TAG_IN=${{ inputs.release_tag }}"
               echo "APP_PUBLISH_IN=${{ inputs.publish }}"
+              echo "APP_JAVA=${{ inputs.java }}"
             } >> "$GITHUB_ENV"
           fi
           cat "$GITHUB_ENV" | grep APP_
@@ -81,7 +88,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: ${{ env.APP_JAVA }}
 
       - uses: android-actions/setup-android@v3
         with:
