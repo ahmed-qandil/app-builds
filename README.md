@@ -31,3 +31,10 @@ through the map kept in the private `app-catalog` repository, checks that
 repository out at the ref with a token held as a secret, runs the gates, builds,
 and publishes to that repository's release. Nothing is written back to this
 repository at any point.
+
+## Telling the owner what changes on his phone
+
+An app whose build changes something he will notice keeps a short file in its own
+source tree at `ci/RELEASE-NOTES.txt`, one line per change, in his words. The build
+copies it into GATES.txt under "What changes on the phone", so the record of the
+build says it and not only the message that came with it. No file, no section.

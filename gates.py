@@ -40,6 +40,7 @@ def main():
     ap.add_argument('--test-results')
     ap.add_argument('--suppressions')
     ap.add_argument('--tag', default='')
+    ap.add_argument('--notes', default='', help='file with what changes on the phone, from the source tree')
     ap.add_argument('--out', required=True)
     args = ap.parse_args()
 
@@ -86,6 +87,13 @@ def main():
             lines.extend('  ' + l for l in text)
     else:
         lines.append("Suppressions: none recorded")
+
+    if args.notes and os.path.exists(args.notes):
+        body = [l.rstrip() for l in open(args.notes, encoding='utf-8').read().splitlines() if l.strip()]
+        if body:
+            lines.append("")
+            lines.append("What changes on the phone, in the owner's words:")
+            lines.extend('  ' + l for l in body)
 
     lines.append("")
     lines.append("What the reader should know about this build:")

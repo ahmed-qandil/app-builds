@@ -177,6 +177,7 @@ jobs:
             --lint-xml "$GITHUB_WORKSPACE/lint-results-release.xml" \
             --test-results "$GITHUB_WORKSPACE/src/app/build/test-results" \
             --suppressions "$GITHUB_WORKSPACE/suppressions.txt" \
+            --notes "$GITHUB_WORKSPACE/src/ci/RELEASE-NOTES.txt" \
             --out "$GITHUB_WORKSPACE/GATES.txt"
 
       - name: Publish to the private release
