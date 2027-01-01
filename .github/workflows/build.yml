@@ -129,7 +129,8 @@ jobs:
           XML=$(find app/build/reports -name 'lint-results-*elease*.xml' | sort | head -1 || true)
           if [ -z "$XML" ]; then
             # A flavoured app has one lintRelease task per flavour; lint each flavour's release.
-            FLAVOURS=$(grep -o 'create("[A-Za-z0-9_]*")' app/build.gradle.kts | sed 's/create("//; s/")//' | sort -u || true)
+            FLAVOURS=$(grep -o 'create("[A-Za-z0-9_]*")' app/build.gradle.kts | sed 's/create("//; s/")//' \
+              | grep -vx -e release -e debug | sort -u || true)
             for f in $FLAVOURS; do
               task=":app:lint$(echo "${f:0:1}" | tr '[:lower:]' '[:upper:]')${f:1}Release"
               echo "linting $task"
