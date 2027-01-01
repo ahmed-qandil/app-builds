@@ -1,7 +1,5 @@
 {
- "app": "netforce",
- "ref": "source-1.0.5-ar1",
- "publish": true,
- "release_tag": "v1.0.5-ar1",
- "attempt": 9
+ "app": "aurora",
+ "ref": "source-4.8.6-ar4",
+ "publish": false
 }
