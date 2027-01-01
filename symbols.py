@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Cheap checks before a build spends a cycle: every import of the app's own package names a
-class that exists somewhere in the tree, and every string or plural the code asks for is defined.
+"""Cheap checks before a build spends a cycle.
+
+A string or plural the code asks for but nobody defines is a hard failure: that is a build
+that cannot compile. An import of the app's own package that this script cannot resolve is
+printed as CHECK and does not fail: Kotlin resolves more shapes than a regex can follow.
 
     python3 symbols.py --source /path/to/tree
 
@@ -42,6 +45,7 @@ def main():
         declared.add(os.path.basename(f)[:-5])
     generated = {'R', 'BuildConfig'}
     problems = []
+    warnings = []
 
     if namespace:
         for f in kt:
@@ -52,7 +56,7 @@ def main():
                 outer = imp.rsplit('.', 2)[-2] if imp.count('.') > 1 else ''
                 if last in generated or last in declared or outer in declared:
                     continue
-                problems.append(f'{f}: import {imp} names no class in the tree')
+                warnings.append(f'{f}: import {imp} names nothing this script could find')
 
     default = os.path.join(root, 'app', 'src', 'main', 'res', 'values', 'strings.xml')
     strings, plurals = set(), set()
@@ -71,6 +75,8 @@ def main():
                     problems.append(f'{f}: @string/{name} is not defined')
 
     print(f'{len(kt)} kotlin files, {len(declared)} types, {len(strings)} strings, {len(plurals)} plurals')
+    for w in warnings:
+        print('CHECK', w, '(an import this script cannot resolve; the compiler is the judge)')
     if problems:
         for p in problems:
             print('PROBLEM', p)
