@@ -990,7 +990,32 @@
    "hardcoded_ok": [],
    "logs_allow": [],
    "nonnull_allow": [],
-   "links_allow": [],
+   "links_allow": [
+    {
+     "link": "http://connectivitycheck.gstatic.cn/generate_204",
+     "why": "captive portal probe the app installs so a Chinese carrier's portal detection keeps working"
+    },
+    {
+     "link": "https://www.google.cn/generate_204",
+     "why": "the HTTPS half of the same captive portal probe"
+    },
+    {
+     "link": "https://connectivitycheck.gstatic.com/generate_204",
+     "why": "default captive portal probe, used when no override is set"
+    },
+    {
+     "link": "https://www.google.com/generate_204",
+     "why": "default probe and the Google reachability target of the network exit check"
+    },
+    {
+     "link": "https://ipapi.co/json/",
+     "why": "reads back the phone's own public IP and carrier so the network exit screen can show which network it leaves from; the IP goes to ipapi.co, nothing goes to the app's author"
+    },
+    {
+     "link": "https://www.tiktok.com/",
+     "why": "reachability target: the app checks that TikTok answers on this network"
+    }
+   ],
    "updates_allow": [],
    "secrets_allow": [],
    "a11y_allow": [],

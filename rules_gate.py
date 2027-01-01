@@ -131,7 +131,9 @@ class App:
         self.hardcoded_ok = data.get('hardcoded_ok', [])
         self.logs_allow = data.get('logs_allow', [])
         self.nonnull_allow = data.get('nonnull_allow', [])
-        self.links_allow = data.get('links_allow', [])
+        # an entry is a bare link, or {"link": ..., "why": ...} so the reason sits on the same line
+        self.links_allow = [e['link'] if isinstance(e, dict) else e for e in data.get('links_allow', [])]
+        self.links_why = {e['link']: e.get('why', '') for e in data.get('links_allow', []) if isinstance(e, dict)}
         self.updates_allow = data.get('updates_allow', [])
         self.secrets_allow = data.get('secrets_allow', [])
         self.keystore_assets = data.get('keystore_assets', {})
@@ -1147,7 +1149,11 @@ def rule_links(src, app, rep):
     if viol:
         rep.add('links', 'fail', viol, 'no http/https links except the allow-listed ones')
     else:
-        rep.add('links', 'pass')
+        if app.links_why:
+            rep.add('links', 'pass', None,
+                    'allowed with a reason: ' + '; '.join(f'{k} ({v})' for k, v in app.links_why.items()))
+        else:
+            rep.add('links', 'pass')
 
 
 def rule_updates(src, app, rep):

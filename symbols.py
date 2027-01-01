@@ -67,7 +67,7 @@ def main():
         res = glob.glob(os.path.join(root, 'app', 'src', 'main', 'res', '**', '*.xml'), recursive=True)
         for f in kt + res:
             body = open(f, encoding='utf-8').read()
-            for kind, name in re.findall(r'R\.(string|plurals)\.(\w+)', body):
+            for kind, name in re.findall(r'(?<!android\.)\bR\.(string|plurals)\.(\w+)', body):
                 if name not in (strings if kind == 'string' else plurals):
                     problems.append(f'{f}: {kind}/{name} is not defined')
             for name in re.findall(r'@string/(\w+)', body):
