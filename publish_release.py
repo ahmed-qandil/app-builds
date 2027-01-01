@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 
 
@@ -37,8 +38,12 @@ def upload(repo, release_id, token, path, name):
         headers={'Authorization': f'Bearer {token}',
                  'Content-Type': 'application/octet-stream'},
     )
-    with urllib.request.urlopen(req) as r:
-        return json.loads(r.read())
+    try:
+        with urllib.request.urlopen(req) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        sys.stderr.write(f'upload of {name} failed: {e.code}\n{e.read().decode()}\n')
+        raise
 
 
 def sha256(path):
@@ -85,11 +90,16 @@ def main():
     releases = api('GET', f'/repos/{args.repo}/releases?per_page=100', args.token)
     release = next((r for r in releases if r['tag_name'] == args.tag), None)
     if release is None:
+        # Draft first: a failed upload leaves nothing visible on the releases page.
         release = api('POST', f'/repos/{args.repo}/releases', args.token,
-                      json.dumps({'tag_name': args.tag, 'name': args.name or args.tag}).encode())
+                      json.dumps({'tag_name': args.tag, 'name': args.name or args.tag,
+                                  'draft': True}).encode())
     for path, name in files:
         upload(args.repo, release['id'], args.token, path, name)
         print(f'uploaded {name}')
+    if release['draft']:
+        release = api('PATCH', f"/repos/{args.repo}/releases/{release['id']}", args.token,
+                      json.dumps({'draft': False}).encode())
     print(f"release: {release['html_url']}")
 
 
