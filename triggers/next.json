@@ -2,5 +2,6 @@
  "app": "aurora",
  "ref": "source-4.8.6-ar4",
  "publish": true,
- "release_tag": "v4.8.6-ar4"
+ "release_tag": "v4.8.6-ar4",
+ "attempt": 2
 }
