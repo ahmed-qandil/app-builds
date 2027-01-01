@@ -983,7 +983,44 @@
       "hardcoded_ok": [],
       "logs_allow": [],
       "nonnull_allow": [],
-      "links_allow": [],
+      "links_allow": [
+        {
+          "link": "https://code.videolan.org/videolan/vlc-android",
+          "why": "the project's source repository, recorded in the build config; the app never opens it"
+        },
+        {
+          "link": "https://code.videolan.org/videolan/libvlcjni",
+          "why": "the playback engine's source repository, recorded in the publishing config"
+        },
+        {
+          "link": "https://www.videolan.org/",
+          "why": "the project website, recorded in gradle.properties"
+        },
+        {
+          "link": "https://localhost/",
+          "why": "the local host the scraper module's build config points at"
+        },
+        {
+          "link": "https://${call.request.host(",
+          "why": "the remote-access server builds its own base URL from the incoming request at runtime"
+        },
+        {
+          "link": "https://api.opensubtitles.com/api/v1/",
+          "why": "the subtitle service the app queries for subtitles"
+        },
+        {
+          "link": "https://forum.videolan.org",
+          "why": "the help forum linked from the feedback screen"
+        },
+        {
+          "link": "https://docs.videolan.me/vlc-user/android/",
+          "why": "the user documentation linked from the feedback screen"
+        },
+        {
+          "link": "https://www.opensubtitles.com/en/users/sign_up",
+          "why": "the subtitle service's account page, opened when the user chooses to sign up"
+        }
+      ],
       "updates_allow": [],
       "secrets_allow": [],
       "a11y_allow": [],

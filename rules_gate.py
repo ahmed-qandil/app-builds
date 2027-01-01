@@ -377,6 +377,13 @@ def parse_strings(src, res_root):
                 value = ''.join(el.itertext())
             else:
                 value = ''.join(''.join(item.itertext()) for item in el)
+                # An array whose items are all resource references carries no text of its own:
+                # each item resolves in the reader's locale on its own, so the array needs no
+                # Arabic copy and asking for one asks for a duplicate.
+                items = [''.join(item.itertext()).strip() for item in el]
+                items = [i for i in items if i]
+                if items and all(i.startswith('@') for i in items):
+                    translatable = False
             out[name] = (value, translatable)
     return out
 
