@@ -1,7 +1,7 @@
 {
- "app": "aurora",
- "ref": "source-4.8.6-ar4",
+ "app": "termux",
+ "ref": "source-0.118.3-ar4",
  "publish": true,
- "release_tag": "v4.8.6-ar4",
- "attempt": 4
+ "release_tag": "v0.118.3-ar4",
+ "attempt": 1
 }
