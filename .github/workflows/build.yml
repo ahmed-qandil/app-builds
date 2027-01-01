@@ -128,8 +128,17 @@ jobs:
           ./gradlew --console=plain --continue lint :app:lintRelease 2>&1 | tee "$GITHUB_WORKSPACE/lint.log" || true
           XML=$(find app/build/reports -name 'lint-results-*elease*.xml' | sort | head -1 || true)
           if [ -z "$XML" ]; then
-            ./gradlew --console=plain --continue lint :app:lint 2>&1 | tee -a "$GITHUB_WORKSPACE/lint.log" || true
-            XML=$(find app/build/reports -name 'lint-results-*.xml' | grep -v -i debug | sort | head -1 || true)
+            # A flavoured app has one lintRelease task per flavour; lint each flavour's release.
+            FLAVOURS=$(grep -o 'create("[A-Za-z0-9_]*")' app/build.gradle.kts | sed 's/create("//; s/")//' | sort -u || true)
+            for f in $FLAVOURS; do
+              task=":app:lint$(echo "${f:0:1}" | tr '[:lower:]' '[:upper:]')${f:1}Release"
+              echo "linting $task"
+              ./gradlew --console=plain --continue "$task" 2>&1 | tee -a "$GITHUB_WORKSPACE/lint.log" || true
+            done
+            if [ -z "$FLAVOURS" ]; then
+              ./gradlew --console=plain --continue lint :app:lint 2>&1 | tee -a "$GITHUB_WORKSPACE/lint.log" || true
+            fi
+            XML=$(find app/build/reports -name 'lint-results-*elease*.xml' | sort | head -1 || true)
           fi
           if [ -z "$XML" ]; then echo "no lint report was produced"; exit 1; fi
           ERRORS=$(grep -c 'severity="Error"' "$XML" || true)
