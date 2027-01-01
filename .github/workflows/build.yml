@@ -123,8 +123,14 @@ jobs:
           set -euo pipefail
           cd src
           chmod +x gradlew || true
+          # A single-variant app answers to :app:lintRelease; a flavoured app has one such task
+          # per flavour, so fall back to the plain lint task and take the release report.
           ./gradlew --console=plain --continue lint :app:lintRelease 2>&1 | tee "$GITHUB_WORKSPACE/lint.log" || true
-          XML=$(find app/build/reports -name 'lint-results-*.xml' | sort | head -1 || true)
+          XML=$(find app/build/reports -name 'lint-results-*elease*.xml' | sort | head -1 || true)
+          if [ -z "$XML" ]; then
+            ./gradlew --console=plain --continue lint :app:lint 2>&1 | tee -a "$GITHUB_WORKSPACE/lint.log" || true
+            XML=$(find app/build/reports -name 'lint-results-*.xml' | grep -v -i debug | sort | head -1 || true)
+          fi
           if [ -z "$XML" ]; then echo "no lint report was produced"; exit 1; fi
           ERRORS=$(grep -c 'severity="Error"' "$XML" || true)
           WARNINGS=$(grep -c 'severity="Warning"' "$XML" || true)
