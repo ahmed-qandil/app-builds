@@ -1266,6 +1266,15 @@ def rule_secrets_apk(app, rep, apk):
                 name = info.filename
                 if not SECRET_FILE.search(name):
                     continue
+                if name.lower().endswith('.pem'):
+                    # A PEM that carries only certificates is a public CA bundle, not a secret;
+                    # only a private key block in it is a finding.
+                    try:
+                        blob = zf.read(name)
+                    except Exception:
+                        blob = b''
+                    if b'PRIVATE KEY' not in blob:
+                        continue
                 if name.startswith('assets/') and any(
                         k == name or k.endswith('/' + name) for k in assets):
                     continue
