@@ -86,11 +86,38 @@ jobs:
           path: src
           fetch-depth: 0
 
+      - name: Read the app's build recipe
+        run: |
+          set -euo pipefail
+          python3 recipe.py env "$APP_KEY" >> "$GITHUB_ENV"
+          python3 recipe.py local-properties "$APP_KEY" src/local.properties
+          # A tree that carries its own wrapper drives it; a tree without one (upstream ships the
+          # source and expects gradle from the image) runs the Gradle the recipe names.
+          if [ -x src/gradlew ]; then
+            echo "APP_GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+          else
+            echo "APP_GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+            echo "no wrapper in the tree: gradle from the image drives this build"
+          fi
+          grep -E '^APP_(MODULE|MODULE_DIR|GRADLE_VERSION|JAVA_RECIPE|APK_PICK|SDK_PACKAGES|TEST_TASKS|GRADLE_CMD)=' "$GITHUB_ENV"
+
       # The SDK's own sdkmanager refuses to run on a JDK older than 17, so the SDK is set up
       # before the JDK for Gradle is chosen. The two are separate concerns.
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
+
+      - name: Install the SDK packages the recipe names
+        run: |
+          set -euo pipefail
+          if [ -n "${APP_SDK_PACKAGES:-}" ]; then
+            for p in $APP_SDK_PACKAGES; do
+              echo "installing $p"
+              sdkmanager --install "$p"
+            done
+          else
+            echo "the recipe names no extra SDK packages"
+          fi
 
       - name: Choose the JDK this tree's Gradle runs on
         run: |
@@ -101,7 +128,10 @@ jobs:
             GRADLE=$(sed -n 's#.*gradle-\([0-9][0-9.]*\)-.*#\1#p' "$WRAPPER" | head -1)
           fi
           MAJOR=${GRADLE%%.*}
-          if [ -n "${APP_JAVA_OVERRIDE:-}" ]; then
+          if [ -n "${APP_JAVA_RECIPE:-}" ]; then
+            echo "APP_JAVA=$APP_JAVA_RECIPE" >> "$GITHUB_ENV"
+            echo "JDK $APP_JAVA_RECIPE chosen: the app's recipe names it (Gradle ${GRADLE:-from the image} in the tree)"
+          elif [ -n "${APP_JAVA_OVERRIDE:-}" ]; then
             echo "APP_JAVA=$APP_JAVA_OVERRIDE" >> "$GITHUB_ENV"
             echo "JDK $APP_JAVA_OVERRIDE chosen: the trigger overrides the table (Gradle ${GRADLE:-unknown} in the tree)"
           elif [ -z "$GRADLE" ]; then
@@ -125,6 +155,12 @@ jobs:
           java-version: ${{ env.APP_JAVA }}
 
       - uses: gradle/actions/setup-gradle@v4
+        if: env.APP_GRADLE_VERSION == ''
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: env.APP_GRADLE_VERSION != ''
+        with:
+          gradle-version: ${{ env.APP_GRADLE_VERSION }}
 
       - name: Shared rules gate on the source tree
         run: |
@@ -153,23 +189,24 @@ jobs:
           set -euo pipefail
           cd src
           chmod +x gradlew || true
-          # A single-variant app answers to :app:lintRelease; a flavoured app has one such task
-          # per flavour, so fall back to the plain lint task and take the release report.
-          ./gradlew --console=plain --continue lint :app:lintRelease 2>&1 | tee "$GITHUB_WORKSPACE/lint.log" || true
-          XML=$(find app/build/reports -name 'lint-results-*elease*.xml' | sort | head -1 || true)
+          # A single-variant app answers to <module>:lintRelease; a flavoured app has one such
+          # task per flavour, so fall back to the plain lint task and take the release report.
+          $APP_GRADLE_CMD --console=plain --continue lint ${APP_MODULE}:lintRelease 2>&1 | tee "$GITHUB_WORKSPACE/lint.log" || true
+          XML=$(find "$APP_MODULE_DIR/build/reports" -name 'lint-results-*elease*.xml' | sort | head -1 || true)
           if [ -z "$XML" ]; then
             # A flavoured app has one lintRelease task per flavour; lint each flavour's release.
-            FLAVOURS=$(grep -o 'create("[A-Za-z0-9_]*")' app/build.gradle.kts | sed 's/create("//; s/")//' \
+            BUILD_FILE=$(ls "$APP_MODULE_DIR"/build.gradle.kts "$APP_MODULE_DIR"/build.gradle 2>/dev/null | head -1)
+            FLAVOURS=$(grep -o 'create("[A-Za-z0-9_]*")' "$BUILD_FILE" | sed 's/create("//; s/")//' \
               | grep -vx -e release -e debug | sort -u || true)
             for f in $FLAVOURS; do
-              task=":app:lint$(echo "${f:0:1}" | tr '[:lower:]' '[:upper:]')${f:1}Release"
+              task="${APP_MODULE}:lint$(echo "${f:0:1}" | tr '[:lower:]' '[:upper:]')${f:1}Release"
               echo "linting $task"
-              ./gradlew --console=plain --continue "$task" 2>&1 | tee -a "$GITHUB_WORKSPACE/lint.log" || true
+              $APP_GRADLE_CMD --console=plain --continue "$task" 2>&1 | tee -a "$GITHUB_WORKSPACE/lint.log" || true
             done
             if [ -z "$FLAVOURS" ]; then
-              ./gradlew --console=plain --continue lint :app:lint 2>&1 | tee -a "$GITHUB_WORKSPACE/lint.log" || true
+              $APP_GRADLE_CMD --console=plain --continue lint ${APP_MODULE}:lint 2>&1 | tee -a "$GITHUB_WORKSPACE/lint.log" || true
             fi
-            XML=$(find app/build/reports -name 'lint-results-*elease*.xml' | sort | head -1 || true)
+            XML=$(find "$APP_MODULE_DIR/build/reports" -name 'lint-results-*elease*.xml' | sort | head -1 || true)
           fi
           if [ -z "$XML" ]; then echo "no lint report was produced"; exit 1; fi
           ERRORS=$(grep -c 'severity="Error"' "$XML" || true)
@@ -182,7 +219,7 @@ jobs:
         run: |
           set -euo pipefail
           cd src
-          ./gradlew --console=plain :app:test 2>&1 | tee "$GITHUB_WORKSPACE/tests.log"
+          $APP_GRADLE_CMD --console=plain ${APP_TEST_TASKS:-${APP_MODULE}:test} 2>&1 | tee "$GITHUB_WORKSPACE/tests.log"
           reports=0; fails=0
           while IFS= read -r f; do
             reports=$((reports+1))
@@ -196,8 +233,15 @@ jobs:
         run: |
           set -euo pipefail
           cd src
-          ./gradlew --console=plain :app:assembleRelease 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
-          APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
+          $APP_GRADLE_CMD --console=plain ${APP_MODULE}:assembleRelease 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          # A tree that splits per ABI produces more than one APK; the recipe names which one ships.
+          CANDIDATES=$(find "$APP_MODULE_DIR/build/outputs/apk" -name '*.apk' | sort)
+          echo "APKs the build produced:"; echo "$CANDIDATES"
+          if [ -n "${APP_APK_PICK:-}" ]; then
+            APK=$(echo "$CANDIDATES" | grep -- "$APP_APK_PICK" | head -1 || true)
+          else
+            APK=$(echo "$CANDIDATES" | head -1)
+          fi
           test -n "$APK" || { echo "no APK was produced"; exit 1; }
           echo "APK=$GITHUB_WORKSPACE/src/$APK" >> "$GITHUB_ENV"
           ls -l "$APK"
@@ -231,7 +275,7 @@ jobs:
           AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
           python3 gates.py --app "$APP_KEY" --ref "$APP_REF_IN" --apk "$APK" --aapt2 "$AAPT2" --tag "$APP_TAG_IN" \
             --lint-xml "$GITHUB_WORKSPACE/lint-results-release.xml" \
-            --test-results "$GITHUB_WORKSPACE/src/app/build/test-results" \
+            --test-results "$GITHUB_WORKSPACE/src/$APP_MODULE_DIR/build/test-results" \
             --suppressions "$GITHUB_WORKSPACE/suppressions.txt" \
             --notes "$GITHUB_WORKSPACE/src/ci/RELEASE-NOTES.txt" \
             --out "$GITHUB_WORKSPACE/GATES.txt"

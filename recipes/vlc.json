@@ -1,0 +1,9 @@
+{
+  "gradle_version": "9.3.1",
+  "java": "21",
+  "module": ":application:app",
+  "module_dir": "application/app",
+  "apk_pick": "-all",
+  "sdk_packages": ["platforms;android-36", "build-tools;36.0.0"],
+  "local_properties": {"android.ndkFullVersion": "21.4.7075529"}
+}
