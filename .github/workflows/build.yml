@@ -86,6 +86,12 @@ jobs:
           path: src
           fetch-depth: 0
 
+      # The SDK's own sdkmanager refuses to run on a JDK older than 17, so the SDK is set up
+      # before the JDK for Gradle is chosen. The two are separate concerns.
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
       - name: Choose the JDK this tree's Gradle runs on
         run: |
           set -euo pipefail
@@ -117,10 +123,6 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ env.APP_JAVA }}
-
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
 
       - uses: gradle/actions/setup-gradle@v4
 
