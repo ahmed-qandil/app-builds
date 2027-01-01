@@ -28,10 +28,10 @@ on:
         type: boolean
         default: false
       java:
-        description: 'JDK the app builds with'
+        description: 'Override the JDK. Empty means the tree decides: the wrapper in gradle/wrapper/gradle-wrapper.properties maps Gradle 7.x and below to 11, 8.x to 17, 9.x and above to 21'
         required: false
         type: string
-        default: '21'
+        default: ''
 
 permissions:
   contents: read
@@ -55,7 +55,8 @@ jobs:
             # requests can never be confused for each other
             FILE=triggers/next.json
             test -f "$FILE" || { echo "no trigger file in this push"; exit 1; }
-            echo "APP_JAVA=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('java','21'))" "$FILE")" >> "$GITHUB_ENV"
+            # an explicit java in the trigger is an override; empty means the tree decides below
+            echo "APP_JAVA_OVERRIDE=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('java',''))" "$FILE")" >> "$GITHUB_ENV"
             echo "trigger: $FILE"
             python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print('APP_KEY_IN='+d['app']); print('APP_REF_IN='+d['ref']); print('APP_TAG_IN='+d.get('release_tag','')); print('APP_PUBLISH_IN='+('true' if d.get('publish') else 'false'))" "$FILE" >> "$GITHUB_ENV"
           else
@@ -64,7 +65,7 @@ jobs:
               echo "APP_REF_IN=${{ inputs.ref }}"
               echo "APP_TAG_IN=${{ inputs.release_tag }}"
               echo "APP_PUBLISH_IN=${{ inputs.publish }}"
-              echo "APP_JAVA=${{ inputs.java }}"
+              echo "APP_JAVA_OVERRIDE=${{ inputs.java }}"
             } >> "$GITHUB_ENV"
           fi
           cat "$GITHUB_ENV" | grep APP_
@@ -84,6 +85,33 @@ jobs:
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: src
           fetch-depth: 0
+
+      - name: Choose the JDK this tree's Gradle runs on
+        run: |
+          set -euo pipefail
+          WRAPPER=src/gradle/wrapper/gradle-wrapper.properties
+          GRADLE=""
+          if [ -f "$WRAPPER" ]; then
+            GRADLE=$(sed -n 's#.*gradle-\([0-9][0-9.]*\)-.*#\1#p' "$WRAPPER" | head -1)
+          fi
+          MAJOR=${GRADLE%%.*}
+          if [ -n "${APP_JAVA_OVERRIDE:-}" ]; then
+            echo "APP_JAVA=$APP_JAVA_OVERRIDE" >> "$GITHUB_ENV"
+            echo "JDK $APP_JAVA_OVERRIDE chosen: the trigger overrides the table (Gradle ${GRADLE:-unknown} in the tree)"
+          elif [ -z "$GRADLE" ]; then
+            echo "APP_JAVA=21" >> "$GITHUB_ENV"
+            echo "JDK 21 chosen: no gradle/wrapper/gradle-wrapper.properties in the tree, so nothing to map; 21 is the newest JDK a current build takes"
+          elif [ "$MAJOR" -le 7 ]; then
+            echo "APP_JAVA=11" >> "$GITHUB_ENV"
+            echo "JDK 11 chosen: the tree wraps Gradle $GRADLE, and Gradle 7.x and below cannot parse what a newer JDK compiles its plugins and init scripts with"
+          elif [ "$MAJOR" -eq 8 ]; then
+            echo "APP_JAVA=17" >> "$GITHUB_ENV"
+            echo "JDK 17 chosen: the tree wraps Gradle $GRADLE, the JDK every Gradle 8.x release supports"
+          else
+            echo "APP_JAVA=21" >> "$GITHUB_ENV"
+            echo "JDK 21 chosen: the tree wraps Gradle $GRADLE, which supports 21"
+          fi
+          grep APP_JAVA "$GITHUB_ENV"
 
       - uses: actions/setup-java@v4
         with:
