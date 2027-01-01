@@ -7,7 +7,7 @@ on:
   # a source tree, and it is deleted in the next commit
   push:
     paths:
-      - 'triggers/*.json'
+      - 'triggers/next.json'
   workflow_dispatch:
     inputs:
       app:
@@ -46,9 +46,10 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            # the tooling checkout is shallow, so the trigger is the file that is there
-            FILE=$(ls triggers/*.json 2>/dev/null | head -1)
-            test -n "$FILE" || { echo "no trigger file in this push"; exit 1; }
+            # one well-known file: the push that changes it is the run, so two app
+            # requests can never be confused for each other
+            FILE=triggers/next.json
+            test -f "$FILE" || { echo "no trigger file in this push"; exit 1; }
             echo "trigger: $FILE"
             python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print('APP_KEY_IN='+d['app']); print('APP_REF_IN='+d['ref']); print('APP_TAG_IN='+d.get('release_tag','')); print('APP_PUBLISH_IN='+('true' if d.get('publish') else 'false'))" "$FILE" >> "$GITHUB_ENV"
           else

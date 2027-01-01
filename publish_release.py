@@ -89,6 +89,9 @@ def main():
 
     releases = api('GET', f'/repos/{args.repo}/releases?per_page=100', args.token)
     release = next((r for r in releases if r['tag_name'] == args.tag), None)
+    if release is not None and not release['draft']:
+        sys.exit(f"{args.repo} already has a published release {args.tag}; "
+                 "a published release is never rewritten. Use a new tag.")
     if release is None:
         # Draft first: a failed upload leaves nothing visible on the releases page.
         release = api('POST', f'/repos/{args.repo}/releases', args.token,
