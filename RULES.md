@@ -206,3 +206,35 @@ build, and a flavor manifest can carry one, so a missing launcher in the tree is
 
 Every XML in the tree must parse. An unclosed tag fails the resource step and nothing compiles, and a
 text-level rule cannot see it.
+
+## locale_reachability, and the Arabic rule's folder
+
+A string that exists in a folder the device never resolves is a string that is not there. Morphe
+manager shipped its Arabic in `values-ar-rSA` while its picker offered and stored plain `ar`; every
+English string had an Arabic value, the Arabic rule passed, and the app fell back to English on an
+ar-EG phone.
+
+`locale_reachability` fails two things:
+
+- **A language shipped only in region folders.** `values-ar-rSA` answers Saudi Arabia. A device set to
+  plain `ar`, or to `ar-EG`, falls through to the default strings. Fix: add `values-ar`.
+- **A locale the app claims that nothing answers.** The claim is `res/xml/locales_config.xml` when the
+  tree has one, otherwise `offered_locales` in the allowlist (default `["ar", "en"]`). CarrierIMS
+  listing German and MP Manager listing German, Spanish and Persian with no folders behind them both
+  fail here: the system picker offers a language and then shows English.
+
+A plain language folder answers every region of that language, so `values-ar` serves an `ar-EG`
+device and also an `ar-SA` one. A default `values/` written in Arabic counts as plain Arabic - Ahmed's
+own shape - so it is not a failure.
+
+The Arabic rule now counts a translation only from folders the app can resolve: `values-ar` and
+`values-b+ar`, plus a region folder when the app actually claims that region. Tonight's tree goes from
+PASS to 531-style missing instead of quietly passing.
+
+## locale_config_apk
+
+The built APK's resource table is read with regions (`ar`, `ar-SA`, `en-US`) and every claimed locale
+must be answerable by it. This is the check that would have caught tonight on the artifact itself:
+the APK carried `en-US` only while the app offered `ar`. The resource table is a proxy for the
+generated locale config - they come from the same folders - and it is proven against Morphe's next
+APK before anyone relies on it.

@@ -124,6 +124,7 @@ class App:
         self.repo = data.get('repo', '')
         self.version = data.get('version', '')
         self.application_id = data.get('application_id')
+        self.offered_locales = data.get('offered_locales')
         self.internet = bool(data.get('internet', False))
         self.notification = data.get('notification_permission', 'denied')
         self.permissions = data.get('permissions')  # None = unknown, skip the equality check
@@ -391,10 +392,17 @@ def parse_strings(src, res_root):
     return out
 
 
-def parse_arabic(src, res_root):
+def parse_arabic(src, res_root, folders=('values-ar', 'values-b+ar')):
+    """Arabic values from the folders the app can actually resolve.
+
+    The folder name is matched exactly: values-ar-rSA is a Saudi-only folder, and a string in it
+    does not answer a device asking for plain ar.
+    """
     out = {}
     for f in src.files:
-        if not f.startswith(res_root + 'values-ar') or not f.endswith('.xml') or not ships(f):
+        if not f.startswith(res_root) or not f.endswith('.xml') or not ships(f):
+            continue
+        if f[len(res_root):].split('/', 1)[0] not in folders:
             continue
         try:
             root = ET.fromstring(src.read(f))
@@ -446,6 +454,85 @@ def _config_language(buf, off, size):
             ((first & 0x03) << 3) | ((second & 0xe0) >> 5),
             second & 0x1f))
     return lang.decode('ascii', 'replace').strip('\x00')
+
+
+def _config_locale(buf, off, size):
+    """Full locale from a ResTable_config: 'ar', 'ar-SA', or None for the default config."""
+    lang = _config_language(buf, off, size)
+    if not lang:
+        return None
+    if size >= 12 and off + 12 <= len(buf):
+        country = buf[off + 10:off + 12]
+        if country[0] and not (country[0] & 0x80):
+            code = country.decode('ascii', 'replace').strip('\x00')
+            if len(code) == 2:
+                return '%s-%s' % (lang, code.upper())
+    return lang
+
+
+def apk_locales_full(apk_path):
+    """Locale qualifiers packaged in an APK, language and region, read from resources.arsc."""
+    import zipfile
+    with zipfile.ZipFile(apk_path) as zf:
+        try:
+            buf = zf.read('resources.arsc')
+        except KeyError:
+            return None
+    if len(buf) < 12:
+        return None
+    out = set()
+    table_hsize = struct.unpack_from('<H', buf, 2)[0]
+    for ctype, off, csize, hsize in _chunks(buf, table_hsize, len(buf)):
+        if ctype != RES_TABLE_PACKAGE:
+            continue
+        for itype, ioff, isize, ihsize in _chunks(buf, off + hsize, off + csize):
+            if itype != RES_TABLE_TYPE_TYPE or ihsize < 20:
+                continue
+            cfg_off = ioff + 20
+            cfg_size = struct.unpack_from('<I', buf, cfg_off)[0] if cfg_off + 4 <= len(buf) else 0
+            loc = _config_locale(buf, cfg_off, cfg_size)
+            if loc:
+                out.add(loc)
+    return out
+
+
+def rule_locale_config_apk(src, app, rep, apk):
+    """The locales the APK actually carries must answer the locales the app offers.
+
+    Morphe's APK carried en-US only while the app offered ar: Android 13+ then drops the app's
+    own language choice and falls back to the system default.
+    """
+    if not apk:
+        rep.add('locale_config_apk', 'skip', note='no --apk given')
+        return
+    shipped = apk_locales_full(apk)
+    if shipped is None:
+        rep.add('locale_config_apk', 'fail',
+                [(apk, 0, 'could not read resources.arsc; the packaged locales are unknown')])
+        return
+    by_lang = {}
+    for loc in shipped:
+        by_lang.setdefault(loc.split('-')[0], set()).add(loc)
+    offered, source = offered_locales(src, app)
+    bad = []
+    for loc in offered:
+        if loc.split('-')[0] == 'en':
+            continue
+        if locale_resolves(loc, by_lang):
+            continue
+        bad.append((apk, 0,
+                    'the app offers "%s" (%s) but the APK carries %s. Android 13+ will not offer a '
+                    'language the packaged resources cannot answer, so the choice falls back to the '
+                    'system default. Fix: ship values-%s (a plain language folder answers every '
+                    'region) and rebuild.' % (
+                        loc, source, ', '.join(sorted(shipped)) or 'no locales at all',
+                        loc.split('-')[0])))
+    note = 'offers %s (%s); APK carries %s' % (
+        ', '.join(offered), source, ', '.join(sorted(shipped)) or 'no locales')
+    if bad:
+        rep.add('locale_config_apk', 'fail', bad, note)
+    else:
+        rep.add('locale_config_apk', 'pass', note=note)
 
 
 def apk_locales(apk_path):
@@ -918,15 +1005,184 @@ def is_library_string(name, res, src):
     return False                               # unknown: check it, do not skip
 
 
+
+# ---------------------------------------------------------------- locale reachability
+LOCALE_FOLDER = re.compile(r'^(values|drawable|mipmap|layout|xml|raw|menu|anim)-(.+)$')
+NON_LOCALE_TOKENS = {
+    'night', 'notnight', 'land', 'port', 'car', 'desk', 'television', 'watch', 'appliance',
+    'vrheadset', 'small', 'normal', 'large', 'xlarge', 'long', 'notlong', 'round', 'notround',
+    'ldrtl', 'ldltr', 'finger', 'notouch', 'stylus', 'keysexposed', 'keyshidden', 'keyssoft',
+    'nokeys', 'qwerty', '12key', 'dpad', 'trackball', 'wheel', 'nonav', 'anydpi', 'nodpi',
+    'ldpi', 'mdpi', 'hdpi', 'tvdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi',
+}
+
+
+def locale_of_qualifier(qual):
+    """'ar-rSA' -> 'ar-SA', 'b+sr+Latn' -> 'sr', 'night' -> None."""
+    for tok in qual.split('-'):
+        low = tok.lower()
+        if tok.startswith('b+'):
+            parts = tok[2:].split('+')
+            if parts and re.fullmatch(r'[a-z]{2,3}', parts[0].lower()):
+                out = parts[0].lower()
+                if len(parts) > 2 and re.fullmatch(r'[A-Za-z]{2}', parts[2]):
+                    out += '-' + parts[2].upper()
+                return out
+            return None
+        if low in NON_LOCALE_TOKENS or re.fullmatch(r'v\d+|sw\d+dp|w\d+dp|h\d+dp|\d+dpi', low):
+            continue
+        if tok in ('r',):
+            continue
+        if tok.startswith('r') and re.fullmatch(r'r[A-Z]{2}', tok) and len(tok) == 3:
+            continue                      # region that belongs to a language we have not seen
+        if re.fullmatch(r'[a-z]{2,3}', tok):
+            lang = tok
+            rest = qual.split(tok, 1)[1] if tok in qual else ''
+            m = re.search(r'-r([A-Z]{2})', qual)
+            return lang + ('-' + m.group(1) if m else '')
+        break
+    return None
+
+
+def shipped_locales(src):
+    """language -> set of locale qualifiers the tree actually ships in its res folders."""
+    out = {}
+    for res in src.res_roots():
+        for f in src.files:
+            if not f.startswith(res):
+                continue
+            folder = f[len(res):].split('/', 1)[0]
+            m = LOCALE_FOLDER.match(folder)
+            if not m:
+                continue
+            loc = locale_of_qualifier(m.group(2))
+            if not loc:
+                continue
+            out.setdefault(loc.split('-')[0], set()).add(loc)
+    return out
+
+
+def offered_locales(src, app):
+    """(locales the app claims, where that claim comes from)."""
+    cfg = [f for f in src.files if f.endswith('res/xml/locales_config.xml')]
+    for f in cfg:
+        try:
+            text = src.read(f)
+        except OSError:
+            continue
+        names = re.findall(r'android:name="([A-Za-z]{2,3}(?:-[A-Za-z]{2,4})?)"', text)
+        if names:
+            return sorted({n.replace('_', '-') for n in names}), f
+    explicit = getattr(app, 'offered_locales', None) if app is not None else None
+    if explicit:
+        return sorted(explicit), 'the allowlist'
+    return ['ar', 'en'], 'the allowlist default'
+
+
+def locale_resolves(offered, shipped_by_lang):
+    """A language folder serves every region; a region folder serves only its own."""
+    lang, _, region = offered.partition('-')
+    have = shipped_by_lang.get(lang, set())
+    if not have:
+        return False
+    if lang in have:                      # values-ar serves ar and ar-EG alike
+        return True
+    return bool(region) and ('%s-%s' % (lang, region.upper())) in have
+
+
+def default_is_arabic(src):
+    """Is the app's default values/ folder written in Arabic?
+
+    Ahmed's own shape: a default-Arabic values/ with values-en/ beside it is a complete app, and
+    an "ar" offer is answered by the default folder.
+    """
+    arabic = latin = 0
+    for res in src.res_roots():
+        for f in src.files:
+            if not f.startswith(res + 'values/') or not f.endswith('.xml') or not ships(f):
+                continue
+            try:
+                text = src.read(f)
+            except OSError:
+                continue
+            arabic += len(re.findall(r'[\u0600-\u06FF]', text))
+            latin += len(re.findall(r'[A-Za-z]', text))
+    return arabic > latin
+
+
+def rule_locale_reachability(src, app, rep):
+    """A language the app ships must be reachable, and a locale it claims must resolve.
+
+    Morphe manager shipped its Arabic in values-ar-rSA while its picker offered and stored plain
+    "ar". Every English string had an Arabic value, so the Arabic rule passed - in a folder the
+    device never resolved, and the app fell back to English on an ar-EG phone.
+
+    Two failures, both decidable:
+    1. A language shipped only in region folders. A region folder answers that region; a device
+       asking for the plain language, or another region of it, gets the default strings.
+    2. A locale the app claims - its locales_config.xml, or offered_locales in the allowlist - that
+       no folder can answer.
+    """
+    shipped = shipped_locales(src)
+    default_ar = default_is_arabic(src)
+    plain = {lang for lang, locs in shipped.items() if lang in locs}
+    if default_ar:
+        plain.add('ar')
+
+    bad = []
+    for lang, locs in sorted(shipped.items()):
+        if lang in plain:
+            continue
+        bad.append(('res/', 0,
+                    '"%s" is shipped only as %s. A region folder answers only that region, so a '
+                    'device set to plain "%s" or to another region of it falls back to the default '
+                    'strings. Fix: add values-%s (a plain language folder answers every region).'
+                    % (lang, ', '.join(sorted(locs)), lang, lang)))
+
+    explicit = getattr(app, 'offered_locales', None) if app is not None else None
+    cfg = [f for f in src.files if f.endswith('res/xml/locales_config.xml')]
+    offered, source = (None, None)
+    if cfg or explicit:
+        offered, source = offered_locales(src, app)
+    if offered:
+        for loc in offered:
+            lang, _, region = loc.partition('-')
+            if lang == 'en' or lang in plain:
+                continue
+            have = shipped.get(lang, set())
+            if region and ('%s-%s' % (lang, region.upper())) in have:
+                continue
+            bad.append(('res/', 0,
+                        'the app claims "%s" (%s) but ships %s, so nothing answers it.'
+                        % (loc, source,
+                           ', '.join(sorted(have)) if have else 'no %s resources at all' % lang)))
+
+    note = 'ships %s%s' % (
+        ', '.join(sorted(q for v in shipped.values() for q in v)) or 'no locale folders',
+        '; default values/ is Arabic' if default_ar else '')
+    if offered:
+        note += '; claims %s (%s)' % (', '.join(offered), source)
+    if bad:
+        rep.add('locale_reachability', 'fail', bad, note)
+    else:
+        rep.add('locale_reachability', 'pass', note=note)
+
 def rule_arabic(src, app, rep):
     viol = []
     total = 0
     missing_total = 0
+    offered, _ = offered_locales(src, app)
+    arabic_folders = {'values-ar', 'values-b+ar'}
+    for loc in offered:
+        if loc.startswith('ar-'):
+            reg = loc.split('-', 1)[1]
+            arabic_folders.add('values-ar-r' + reg)
+            arabic_folders.add('values-b+ar+' + reg)
     for res in src.res_roots():
         if not any(f.startswith(res + 'values/') and ships(f) for f in src.files):
             continue
         base = parse_strings(src, res)
-        ar = parse_arabic(src, res)
+        ar = parse_arabic(src, res, arabic_folders)
         missing = []
         for name, (value, translatable) in base.items():
             if not translatable:
@@ -1634,7 +1890,7 @@ def default_allowlist():
     return os.path.join(here, 'rules-allowlist.json')
 
 
-RULE_ORDER = ['xml_wellformed', 'launcher_exception', 'locales', 'locale_filter', 'locale_config', 'locales_apk', 'arabic', 'hardcoded', 'logs',
+RULE_ORDER = ['xml_wellformed', 'launcher_exception', 'locales', 'locale_reachability', 'locale_filter', 'locale_config', 'locales_apk', 'locale_config_apk', 'arabic', 'hardcoded', 'logs',
               'nonnull', 'internet', 'trackers', 'links', 'updates', 'secrets', 'secrets_apk',
               'sigcheck', 'permissions', 'notification', 'lint', 'a11y']
 
@@ -1646,7 +1902,9 @@ def run(app, source, apk, aapt2, lint_xml, max_report, quiet=False):
     rule_xml_wellformed(src, app, rep)
     rule_launcher_exception(src, app, rep)
     rule_locales_source(src, app, rep)
+    rule_locale_reachability(src, app, rep)
     rule_locales_apk(app, rep, apk, aapt2)
+    rule_locale_config_apk(src, app, rep, apk)
     rule_locale_filter(src, app, rep)
     rule_locale_config(src, app, rep)
     rule_arabic(src, app, rep)

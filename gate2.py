@@ -27,10 +27,6 @@ What it fails on
               name does not silence it.
   labels      an ImageButton, or a clickable ImageView, with no android:contentDescription
               in a compiled layout (a control a screen reader cannot name)
-  locale-config
-              the generated per-app language config inside the APK against the locales the
-              APK actually carries: a config narrower than the resources means Android
-              refuses the language the user picks and the app falls back to English
 
 With --source it also checks the tree:
   arabic      only values-ar next to values (no other language folder)
@@ -250,40 +246,6 @@ def cert_subject(apk, signed):
     return m.group(1).strip() if m else ''
 
 
-def locale_config_mismatch(names, apk, aapt2, locales):
-    """What the APK tells Android it supports against what it actually carries.
-
-    Per-app language support reads a generated config under res/xml. When that config
-    lists a narrower set than the APK has resources for, Android refuses the language
-    the user picks and the app falls back to English: the strings are in the APK, the
-    declaration is not. That is the failure this checks, and it can only be seen from
-    the built APK, never from the tree.
-    """
-    cfg = next((n for n in names
-                if n.startswith('res/xml/') and 'locale' in n.lower() and n.endswith('.xml')), None)
-    if cfg is None:
-        return None, 'no locale config in the APK: the app does not declare per-app languages'
-    tree = run([aapt2, 'dump', 'xmltree', '--file', cfg, apk])
-    declared = set()
-    for line in tree.splitlines():
-        m = re.search(r'android:name\(0x[0-9a-f]+\)="([^"]+)"', line.strip())
-        if m:
-            declared.add(m.group(1))
-    cfg_langs = {v.split('-')[0].split('_')[0].lower() for v in declared}
-    res_langs = {l.split('-')[0].lower() for l in locales}
-    missing = sorted(res_langs - cfg_langs)
-    extra = sorted(cfg_langs - res_langs)
-    if missing:
-        return 'fail', ('locale config %s does not list %s although the APK carries resources '
-                        'for it: Android will refuse that language and the app falls back to '
-                        'English' % (cfg, ' '.join(missing)))
-    if extra:
-        return 'fail', ('locale config %s offers %s with no resources behind it'
-                        % (cfg, ' '.join(extra)))
-    return 'pass', ('locale config %s matches the APK: %s'
-                    % (cfg, ' '.join(sorted(declared)) or 'none'))
-
-
 def check_apk(apk, aapt2, allow, xml_allow, text_allow):
     head('APK: %s' % apk)
     size = os.path.getsize(apk)
@@ -330,15 +292,6 @@ def check_apk(apk, aapt2, allow, xml_allow, text_allow):
         bad('locales that are not Arabic or English: %s' % ' '.join(extra))
     else:
         ok('languages: Arabic and English only (%s)' % ' '.join(sorted(locales)))
-    head('locale config: the languages the app tells Android it supports')
-    cfg_state, cfg_msg = locale_config_mismatch(names, apk, aapt2, locales)
-    if cfg_state == 'fail':
-        bad(cfg_msg)
-    elif cfg_state == 'pass':
-        ok(cfg_msg)
-    else:
-        info(cfg_msg)
-
     m = re.search(r"package: name='([^']+)'", badging)
     vc = re.search(r"versionCode='([^']+)'", badging)
     vn = re.search(r"versionName='([^']+)'", badging)
