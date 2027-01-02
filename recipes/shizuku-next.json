@@ -1,4 +1,6 @@
 {
   "module": ":manager",
-  "module_dir": "manager"
+  "module_dir": "manager",
+  "apk_asset_name": "shizuku-{tag}-unsigned-universal.apk",
+  "source_asset_name": "shizuku-{tag}-source.zip"
 }

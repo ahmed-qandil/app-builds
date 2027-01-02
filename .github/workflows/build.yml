@@ -315,7 +315,16 @@ jobs:
           TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         run: |
           set -euo pipefail
+          # The assets carry the app name and the tag so a download says what it is.
+          # A recipe may name either file outright with {tag} in it, for an app whose
+          # build has to differ; with no app name the version-only name is kept.
+          APK_ASSET=$(python3 -c "import json,sys;d=json.load(open('recipes/%s.json'%sys.argv[1]));print(d.get('apk_asset_name',''))" "$APP_KEY" 2>/dev/null || true)
+          SRC_ASSET=$(python3 -c "import json,sys;d=json.load(open('recipes/%s.json'%sys.argv[1]));print(d.get('source_asset_name',''))" "$APP_KEY" 2>/dev/null || true)
+          EXTRA=()
+          if [ -n "$APK_ASSET" ]; then EXTRA+=(--apk-asset-name "$APK_ASSET"); fi
+          if [ -n "$SRC_ASSET" ]; then EXTRA+=(--source-asset-name "$SRC_ASSET"); fi
           python3 publish_release.py \
             --repo "$APP_REPO" --tag "$APP_TAG_IN" --token "$TOKEN" \
-            --apk "$APK" --source-dir src \
-            --log-dir "$GITHUB_WORKSPACE" --suppressions "$GITHUB_WORKSPACE/suppressions.txt"
+            --apk "$APK" --source-dir src --app-name "$APP_KEY" \
+            --log-dir "$GITHUB_WORKSPACE" --suppressions "$GITHUB_WORKSPACE/suppressions.txt" \
+            "${EXTRA[@]+"${EXTRA[@]}"}"

@@ -54,6 +54,25 @@ def sha256(path):
     return h.hexdigest()
 
 
+def asset_names(tag, app_name=None, apk_override=None, src_override=None):
+    """The names the two files carry on the release.
+
+    Every app's assets carry the app name and the tag, so a download says what it
+    is: <app>-<tag>-unsigned.apk and <app>-<tag>-source.zip. The app name comes from
+    the app key the build already resolved, which is lowercase and hyphenated, so it
+    needs no further shaping. When no app name is known the old version-only name is
+    kept, and a recipe may still name either file outright for an app that has to
+    differ (a build that ships one APK per ABI, say).
+    """
+    stem = tag
+    slug = ''.join(c for c in (app_name or '').strip().lower() if c.isalnum() or c in '-._')
+    def named(override, default):
+        return override.replace('{tag}', stem) if override else default
+    apk = named(apk_override, f'{slug}-{stem}-unsigned.apk' if slug else f'{stem}-unsigned.apk')
+    src = named(src_override, f'{slug}-{stem}-source.zip' if slug else f'{stem}-source.zip')
+    return apk, src
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--repo', required=True)
@@ -64,14 +83,18 @@ def main():
     ap.add_argument('--log-dir', required=True)
     ap.add_argument('--suppressions', required=True)
     ap.add_argument('--name', default=None, help='release title')
+    ap.add_argument('--app-name', default=None,
+                    help='app key, used to put the app name in the asset names')
+    ap.add_argument('--apk-asset-name', default=None, help='override the APK asset name')
+    ap.add_argument('--source-asset-name', default=None, help='override the source asset name')
     args = ap.parse_args()
 
     stem = args.tag
     work = os.path.join(args.log_dir, 'release-assets')
     os.makedirs(work, exist_ok=True)
 
-    apk_name = f'{stem}-unsigned.apk'
-    src_name = f'{stem}-source.zip'
+    apk_name, src_name = asset_names(stem, args.app_name,
+                                     args.apk_asset_name, args.source_asset_name)
     src_path = os.path.join(work, src_name)
     subprocess.run(['git', '-C', args.source_dir, 'archive', '--format=zip',
                     f'--prefix={stem}/', '-o', src_path, 'HEAD'], check=True)
