@@ -48,6 +48,19 @@ run named the next one; the first run that carried this change listed the
 notification-permission finding and both leanback findings together, and they were
 fixed in one commit instead of three rounds.
 
+## The version field in the allowlist
+
+`rules-allowlist.json` carries a `version` per app, and it means the tag that is
+actually published, not the tag someone meant to publish. No rule reads it; it is
+the record of which build was reviewed, so a stale value makes the record lie about
+the app rather than changing any result. It is hand-maintained because nothing in
+this repository may write back to it - the guard refuses a workflow that commits or
+pushes - and the release it describes lives in another repository, which the gate
+never sees. So it is corrected at publish time, and `allowlist-versions.py` reports
+any app where it has drifted from the newest published release. Two repositories
+hold two apps each and a release carries no applicationId, so those are listed and
+skipped rather than guessed.
+
 ## Tokens
 
 Two tokens exist and they are not interchangeable. Pushing to this repository
