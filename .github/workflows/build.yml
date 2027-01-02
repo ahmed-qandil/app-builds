@@ -40,6 +40,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    env:
+      # A tree whose dependencies come from GitHub Packages (Morphe's patcher registry, for one)
+      # resolves them only for an authenticated reader; this is the run's own token, read only
+      GITHUB_TOKEN: ${{ github.token }}
+      GITHUB_ACTOR: ${{ github.actor }}
     steps:
       - name: Check out the tooling
         uses: actions/checkout@v4
