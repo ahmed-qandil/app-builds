@@ -184,6 +184,12 @@ class Source:
         self.files = []
         for dirpath, dirnames, filenames in os.walk(self.root):
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+            # test sources are not shipped code: a credential in a test fixture or a PEM header in
+            # a test's own regex is not something the app does. No source rule reads them.
+            if os.path.basename(dirpath) in ('test', 'androidTest') and \
+                    os.path.basename(os.path.dirname(dirpath)) == 'src':
+                dirnames[:] = []
+                continue
             for fn in sorted(filenames):
                 full = os.path.join(dirpath, fn)
                 rel = os.path.relpath(full, self.root).replace(os.sep, '/')
@@ -369,6 +375,15 @@ def is_english_literal(value):
     # a bare format placeholder, a number, a dimension or a colour is not prose
     if re.fullmatch(r'[%\d\s.,:/+-]*[a-zA-Z%]?[%\d\s.,:/+-]*', v):
         return False
+    # a brand name, a package id or an all-caps technical token reads the same in Arabic
+    if v.strip().lower() in BRANDS or TECH_TOKEN.match(v.strip()):
+        return False
+    # a composed string (Kotlin/Java interpolation), a filesystem path or a shell command is not
+    # prose the translator can work on
+    if '$' in v or v.startswith('/') or '=' in v or v.startswith('export '):
+        return False
+    if len(v) <= 3 and ' ' not in v:
+        return False                      # a glyph such as "Aa", a unit, a two-letter code
     return True
 
 
@@ -1270,15 +1285,15 @@ def rule_hardcoded(src, app, rep):
         (re.compile(r'\.setPositiveButton\(\s*"([^"]{2,})"'), 'dialog button'),
         (re.compile(r'\.setNegativeButton\(\s*"([^"]{2,})"'), 'dialog button'),
         (re.compile(r'Toast\.makeText\([^,]+,\s*"([^"]{2,})"'), 'toast'),
-        (re.compile(r'contentDescription\s*=\s*"([^"]{2,})"'), 'contentDescription'),
         (re.compile(r'\bText\(\s*"([^"]{2,})"'), 'Compose Text'),
     ]
     for f in src.by_ext({'.kt', '.java'}):
-        if not ships(f):
+        if not ships(f) or TEST_PATH.search(f):
             continue
         text = src.read(f)
+        preview = _preview_lines(text)
         for i, line in enumerate(text.splitlines(), 1):
-            if 'strings.xml' in line:
+            if 'strings.xml' in line or i in preview:
                 continue
             for rx, label in code_patterns:
                 for m in rx.finditer(line):
@@ -1657,8 +1672,15 @@ def rule_secrets(src, app, rep):
             if line_allowed(app.secrets_allow, f, i) or line_allowed(app.trackers_allow, f, i):
                 continue
             for rx, label in SECRET_CONTENT:
-                if rx.search(line):
-                    viol.append((f, i, label))
+                if not rx.search(line):
+                    continue
+                if label == 'private key block':
+                    # a tool that loads keys carries the header inside a regex or a format string.
+                    # A real key has base64 material on the next lines.
+                    tail = '\n'.join(text.splitlines()[i:i + 3])
+                    if not re.search(r'[A-Za-z0-9+/=]{20,}', tail):
+                        continue
+                viol.append((f, i, label))
             m = PASSWORD_LINE.match(line)
             if m:
                 value = m.group(2).strip()
@@ -1692,6 +1714,14 @@ def rule_secrets_apk(app, rep, apk):
                 if name.startswith('assets/') and any(
                         k == name or k.endswith('/' + name) for k in assets):
                     continue
+                if re.search(r'\.(pem|crt|cer)$', name, re.I):
+                    # only a private key is a secret; a certificate or a CA bundle is public
+                    try:
+                        body = zf.read(name).decode('utf-8', 'replace')
+                    except Exception:
+                        body = ''
+                    if 'PRIVATE KEY' not in body:
+                        continue
                 viol.append((apk, 0, 'key material in the APK: %s' % name))
     except (OSError, zipfile.BadZipFile) as exc:
         rep.add('secrets_apk', 'fail', [(apk, 0, 'cannot read APK: %s' % exc)])
@@ -1936,9 +1966,264 @@ def default_allowlist():
     return os.path.join(here, 'rules-allowlist.json')
 
 
-RULE_ORDER = ['xml_wellformed', 'launcher_exception', 'locales', 'locale_reachability', 'locale_filter', 'locale_config', 'locales_apk', 'locale_config_apk', 'arabic', 'hardcoded', 'logs',
+
+# ---------------------------------------------------------------- rules from the one-off scripts
+
+TEST_PATH = re.compile(r'(^|/)(src/(test|androidTest)/|[^/]*Tests?\.(kt|java)$)')
+BRANDS = {'github', 'shizuku', 'termux', 'lspatch', 'aapt2', 'f-droid', 'fdroid', 'xapk', 'apks',
+          'adb', 'magisk', 'vlc', 'newpipe', 'aurora', 'netforce', 'pyrunner', 'shizutools',
+          'shizukuplus', 'openhub', 'fluffy', 'canta', 'tensorims', 'turbo ims', 'ashell',
+          'zte', 'm3u', 'amaradio', 'shelter', 'mdpc', 'zipxtract', 'morphe', 'termux:api',
+          'android', 'google', 'microsoft', 'pdf', 'http', 'https', 'utf-8', 'json', 'xml'}
+TECH_TOKEN = re.compile(r'^(com|org|io|net)\.[a-z0-9_.]+$|^[A-Z0-9_.\-]{2,12}$|^%[0-9]*[$]?[sd]$')
+ARRAY_EXEMPT_NAMES = {'language_entries', 'language_values'}
+
+
+def _res_folders(f):
+    """(folder name, is base values) for a res path, or (None, None)."""
+    m = re.search(r'(?:^|/)res/(values[^/]*)/', f)
+    return (m.group(1), m.group(1) == 'values') if m else (None, None)
+
+
+def _array_item_is_prose(item):
+    """Whether an array item is words a user reads, rather than a value the app uses."""
+    s = (item or '').strip()
+    if not s or s.startswith('@') or TECH_TOKEN.match(s):
+        return False
+    if re.search(r'\d', s) and ' ' not in s:
+        return False                      # 720p, Windows-1251, UTF-8, 100%
+    return bool(re.search(r'[A-Za-z\u0600-\u06FF]{2,}', s))
+
+
+def rule_string_arrays_arabic(src, app, rep):
+    """Every string-array and plurals the app shows must exist in Arabic too.
+
+    AMARadio shipped weekdays and actions_station_link with no Arabic array at all: the screen
+    was Arabic and those rows were English, and the strings rule never looked at arrays.
+    """
+    base, ar = {}, {}
+    for f in src.files:
+        folder, is_base = _res_folders(f)
+        if not folder or not f.endswith('.xml') or not ships(f):
+            continue
+        if folder not in ('values', 'values-ar', 'values-b+ar'):
+            continue
+        try:
+            root = ET.fromstring(src.read(f))
+        except ET.ParseError:
+            continue
+        for el in root:
+            name = el.get('name')
+            if not name or el.tag not in ('string-array', 'plurals'):
+                continue
+            # translatable="false" is the app saying this array is not language-dependent:
+            # Aurora's star ratings and vending version lists are exactly that
+            if el.get('translatable') == 'false':
+                continue
+            if 'MissingTranslation' in (el.get(TOOLS_NS + 'ignore') or ''):
+                continue
+            items = [''.join(i.itertext()).strip() for i in el]
+            (base if folder == 'values' else ar)[name] = (el.tag, items)
+    viol = []
+    for name, (tag, items) in sorted(base.items()):
+        if name in ar or name in ARRAY_EXEMPT_NAMES:
+            continue
+        if any(a in name for a in app.arabic_missing_ok):
+            continue
+        if items and all(i.startswith('@') for i in items if i):
+            continue                          # references resolve in the reader's locale
+        words = [i for i in items if _array_item_is_prose(i)]
+        if not words:
+            continue                          # numbers, sizes, technical values
+        viol.append(('res/values', 0, '%s "%s" has no Arabic definition in values-ar'
+                     % (tag, name)))
+    if viol:
+        rep.add('string_arrays_arabic', 'fail', viol,
+                'arrays and plurals need Arabic, not only plain strings')
+    else:
+        rep.add('string_arrays_arabic', 'pass')
+
+
+def _preview_lines(text):
+    """Line numbers that sit inside a @Preview function."""
+    out = set()
+    for m in re.finditer(r'@Preview\b', text):
+        end = text.find('\n}\n', m.end())
+        start_line = text.count('\n', 0, m.start()) + 1
+        end_line = text.count('\n', 0, end if end > 0 else len(text)) + 1
+        out.update(range(start_line, end_line + 2))
+    return out
+
+
+def rule_content_description(src, app, rep):
+    """contentDescription must be a string resource, never English written in place.
+
+    The Language Selector shipped seven English literals - "app icon", "Back arrow", "Search
+    icon" - so TalkBack read English inside an Arabic screen. For a blind user that is the
+    whole interface, which makes this the worst of the English leaks.
+    """
+    viol = []
+    for f in src.files:
+        if not re.search(r'/res/layout[^/]*/.*\.xml$', f) or not ships(f):
+            continue
+        for i, line in enumerate(src.read(f).splitlines(), 1):
+            for m in re.finditer(r'android:contentDescription\s*=\s*"([^"]*)"', line):
+                value = m.group(1).strip()
+                if not value or value.startswith('@') or value.startswith('?') or value == '@null':
+                    continue
+                if not re.search(r'[A-Za-z]{2,}', value):
+                    continue
+                if any(a in value for a in app.hardcoded_ok) or value.lower() in BRANDS:
+                    continue
+                viol.append((f, i, 'layout contentDescription "%s"' % value[:50]))
+    for f in src.by_ext({'.kt', '.java'}):
+        if not ships(f) or TEST_PATH.search(f):
+            continue
+        text = src.read(f)
+        preview = _preview_lines(text)
+        for i, line in enumerate(text.splitlines(), 1):
+            if i in preview:
+                continue
+            for m in re.finditer(r'contentDescription\s*=\s*"([^"]{2,})"', line):
+                value = m.group(1)
+                if '$' in value or '{' in value:
+                    continue          # an interpolation resolves to a resource at runtime
+                if not re.search(r'[A-Za-z]{2,}', value):
+                    continue
+                if any(a in value for a in app.hardcoded_ok) or value.strip().lower() in BRANDS:
+                    continue
+                viol.append((f, i, 'contentDescription "%s"' % value[:50]))
+    if viol:
+        rep.add('content_description', 'fail', viol,
+                'every contentDescription is a string resource, so a screen reader hears Arabic')
+    else:
+        rep.add('content_description', 'pass')
+
+
+def rule_dead_preferences(src, app, rep):
+    """A preference XML nothing reads is a leftover. Advisory: it costs nothing at runtime."""
+    code = '\n'.join(src.read(f) for f in src.by_ext({'.kt', '.java'}))
+    out = []
+    for f in src.files:
+        if not re.search(r'/res/xml/[^/]*\.xml$', f) or not ships(f):
+            continue
+        text = src.read(f)
+        if '<Preference' not in text:
+            continue
+        stem = os.path.basename(f)[:-4]
+        if re.search(r'R\.xml\.%s\b' % re.escape(stem), code):
+            continue                          # a settings framework reads the whole file
+        keys = re.findall(r'android:key="([^"]+)"', text)
+        if not keys:
+            continue
+        unreferenced = [k for k in keys if k not in code]
+        if len(unreferenced) == len(keys):
+            out.append((f, 0, '%d preference key(s) no code reads: %s'
+                        % (len(keys), ', '.join(keys[:6]))))
+    if out:
+        rep.add('dead_preferences', 'advice', out, 'leftover preference XML; nothing reads it')
+    else:
+        rep.add('dead_preferences', 'pass')
+
+
+def rule_unreachable_activities(src, app, rep):
+    """An activity with no way in is either dead code or opened dynamically. Advisory only:
+    MP Manager's 46 hits are all opened through a registry, so this is a prompt to look."""
+    manifest = src.app_manifest()
+    if not manifest:
+        rep.add('unreachable_activities', 'skip', note='no manifest')
+        return
+    import xml.etree.ElementTree as ET2
+    try:
+        root = ET2.fromstring(src.read(manifest))
+    except ET2.ParseError:
+        rep.add('unreachable_activities', 'skip', note='manifest does not parse')
+        return
+    A = '{http://schemas.android.com/apk/res/android}'
+    code = '\n'.join(src.read(f) for f in src.by_ext({'.kt', '.java'}))
+    res_text = '\n'.join(src.read(f) for f in src.files
+                          if f.endswith('.xml') and '/res/xml/' in f)
+    out = []
+    for el in root.iter('activity'):
+        name = el.get(A + 'name') or ''
+        if not name:
+            continue
+        has_filter = any(True for _ in el.iter('intent-filter'))
+        if has_filter:
+            continue
+        short = name.split('.')[-1]
+        own = [f for f in src.files if f.endswith(('.kt', '.java')) and short in f]
+        if not own:
+            continue
+        body = '\n'.join(src.read(f) for f in src.files
+                          if f.endswith(('.kt', '.java')) and f not in own)
+        if short in body or short in res_text or '"%s"' % short in body:
+            continue
+        out.append((manifest, 0, '%s has no intent-filter and nothing references it' % short))
+    if out:
+        rep.add('unreachable_activities', 'advice', out,
+                'no path to these activities in the code; check before calling them dead')
+    else:
+        rep.add('unreachable_activities', 'pass')
+
+
+def _dex_descriptors(apk):
+    import zipfile
+    names = set()
+    try:
+        with zipfile.ZipFile(apk) as zf:
+            for n in zf.namelist():
+                if not re.match(r'classes\d*\.dex$', n):
+                    continue
+                data = zf.read(n)
+                for m in re.finditer(rb'L[A-Za-z0-9_/$]{6,};', data):
+                    names.add(m.group(0).decode('ascii', 'replace'))
+    except (OSError, zipfile.BadZipFile):
+        return None
+    return names
+
+
+def rule_exported_components(app, rep, apk, aapt2):
+    """A component exported with no permission can be opened by any app on the phone.
+
+    Blocking only when the component's class is not in the shipped code: that combination is a
+    crash dialog waiting for anyone who taps it. Otherwise it is reported and left to judgement.
+    """
+    comps = apk_components(apk, aapt2)
+    if comps is None:
+        rep.add('exported_components', 'skip', note='no --apk or no --aapt2')
+        return
+    dex = _dex_descriptors(apk)
+    if dex is None:
+        rep.add('exported_components', 'skip', note='cannot read the dex')
+        return
+    hard, soft = [], []
+    for name, comp in sorted(comps.items()):
+        if comp['tag'] == 'provider' or comp.get('permission'):
+            continue
+        if comp.get('exported') is not True or comp.get('launcher') or comp.get('tile'):
+            continue
+        descriptor = 'L%s;' % name.replace('.', '/')
+        if descriptor not in dex:
+            hard.append((apk, 0, '%s (%s) is exported, has no permission, and its class is not in '
+                                  'the shipped code' % (name, comp['tag'])))
+        else:
+            soft.append((apk, 0, '%s (%s) is exported with no android:permission' % (name, comp['tag'])))
+    if hard:
+        rep.add('exported_components', 'fail', hard + soft,
+                'exported without a permission; the first ones are also missing from the dex')
+    elif soft:
+        rep.add('exported_components', 'advice', soft,
+                'exported without a permission; any app on the phone can open these')
+    else:
+        rep.add('exported_components', 'pass')
+
+
+RULE_ORDER = ['xml_wellformed', 'launcher_exception', 'locales', 'locale_reachability', 'locale_filter', 'locale_config', 'locales_apk', 'locale_config_apk', 'arabic', 'string_arrays_arabic', 'hardcoded', 'content_description', 'logs',
               'nonnull', 'internet', 'trackers', 'links', 'updates', 'secrets', 'secrets_apk',
-              'sigcheck', 'permissions', 'notification', 'lint', 'a11y']
+              'sigcheck', 'permissions', 'notification', 'lint', 'a11y',
+              'exported_components', 'dead_preferences', 'unreachable_activities',
+              'change_list_claims']
 
 
 # ---------------------------------------------------------------- change-list claims
@@ -2178,6 +2463,11 @@ def run(app, source, apk, aapt2, lint_xml, max_report, quiet=False,
     rule_notification(src, app, rep)
     rule_lint(src, app, rep, lint_xml)
     rule_a11y(src, app, rep)
+    rule_string_arrays_arabic(src, app, rep)
+    rule_content_description(src, app, rep)
+    rule_exported_components(app, rep, apk, aapt2)
+    rule_dead_preferences(src, app, rep)
+    rule_unreachable_activities(src, app, rep)
     rule_change_list_claims(rep, claims, apk, archive, tag_commit, aapt2)
     if not quiet:
         print_app_report(app, rep, max_report)
@@ -2200,14 +2490,14 @@ def print_app_report(app, rep, max_report):
         if rule not in rep.rules:
             continue
         r = rep.rules[rule]
-        mark = {'pass': 'PASS', 'fail': 'FAIL', 'skip': 'SKIP'}[r['status']]
+        mark = {'pass': 'PASS', 'fail': 'FAIL', 'skip': 'SKIP', 'advice': 'NOTE'}[r['status']]
         line = '  %-14s %-4s' % (rule, mark)
-        if r['status'] == 'fail':
+        if r['status'] in ('fail', 'advice'):
             line += ' %d violation(s)' % r['count']
         elif r['note']:
             line += ' ' + r['note']
         print(line)
-        if r['status'] == 'fail':
+        if r['status'] in ('fail', 'advice'):
             if r['note']:
                 print('                 ' + r['note'])
             for path, ln, msg in r['violations'][:max_report]:
