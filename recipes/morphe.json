@@ -1,0 +1,12 @@
+{
+  "gradle_version": "9.9.4",
+  "java": "21",
+  "module": ":app",
+  "module_dir": "app",
+  "apk_pick": "",
+  "sdk_packages": [
+    "platforms;android-37",
+    "build-tools;37.0.0"
+  ],
+  "test_tasks": ":app:testDebugUnitTest :patcher-core:test"
+}

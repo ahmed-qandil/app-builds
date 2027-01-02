@@ -515,6 +515,11 @@ def rule_launcher_exception(src, app, rep):
         if 'MissingLeanbackLauncher' in text and module not in off:
             off.append(module)
     has_leanback = any('LEANBACK_LAUNCHER' in src.read(m) for m in src.manifests())
+    # No exception in the tree means the question was never switched off, so there is nothing for
+    # this rule to answer. It used to fail every app without a TV launcher, exception or not.
+    if not off:
+        rep.add('launcher_exception', 'pass', note='no launcher check is switched off in the tree')
+        return
     if not has_leanback:
         rep.add('launcher_exception', 'fail',
                 violations=[('AndroidManifest.xml', 0,
