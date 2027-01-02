@@ -237,6 +237,11 @@ jobs:
           WARNINGS=$(grep -c 'severity="Warning"' "$XML" || true)
           echo "lint errors: $ERRORS  warnings: $WARNINGS"
           cp "$XML" "$GITHUB_WORKSPACE/lint-results-release.xml"
+          # Print every finding in the report, not just the first one the task names, so a
+          # single run tells the whole story instead of one file per round.
+          echo "::group::Every lint finding in the report"
+          python3 -c "import sys,xml.etree.ElementTree as ET;r=ET.parse(sys.argv[1]).getroot();loc=lambda i:(lambda l:((l.get('file','')+':'+l.get('line','')) if l is not None else ''))(next(i.iter('location'),None));L=[(loc(i),i.get('id'),i.get('severity'),i.get('message')) for i in r.iter('issue') if i.get('severity')=='Error' or (i.get('severity')=='Warning' and i.get('id') in ('NewApi','InlinedApi','UnusedAttribute'))];print('full lint finding list: %d entries' % len(L));[print('%s  [%s/%s]  %s' % t) for t in L]" "$XML" || true
+          echo "::endgroup::"
           test "$ERRORS" = "0" || { echo "$ERRORS lint error(s)"; exit 1; }
 
       - name: Unit tests
