@@ -105,7 +105,11 @@ SECRET_FILE = re.compile(
 SECRET_CONTENT = [
     (re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----'), 'private key block'),
     (re.compile(r'AIza[0-9A-Za-z_\-]{35}'), 'Google API key'),
-    (re.compile(r'ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}'), 'GitHub token'),
+    # a digit is required: a real token is machine-generated and carries digits, while a label
+    # or a help string that spells out the shape of a token (github_pat_ followed by lowercase
+    # words) does not. Morphe's settings_advanced_github_pat_export_include_label is that label.
+    (re.compile(r'(?=[A-Za-z0-9_]*\d)(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})'),
+     'GitHub token'),
     (re.compile(r'xox[baprs]-[A-Za-z0-9-]{10,}'), 'Slack token'),
     (re.compile(r'AKIA[0-9A-Z]{16}'), 'AWS key'),
     (re.compile(r'\bsk-[A-Za-z0-9]{24,}'), 'API secret key'),
@@ -1859,11 +1863,25 @@ def tree_source_count(src):
 
 
 def archive_source_count(path):
-    """How many Kotlin/Java files an archive holds, or None if unreadable."""
+    """How many Kotlin/Java files an archive holds, or None if unreadable.
+
+    The same directories the tree walk ignores are ignored here. An archive that ships a
+    build/ tree with generated sources would otherwise look larger than the tree it
+    produced, and the guard would refuse a complete extraction - a guard that lies is
+    worse than no guard.
+    """
     import zipfile
+    skip = ('.git', 'build', 'node_modules')
     try:
         with zipfile.ZipFile(path) as zf:
-            return sum(1 for n in zf.namelist() if n.endswith(('.kt', '.java')))
+            n = 0
+            for name in zf.namelist():
+                if not name.endswith(('.kt', '.java')):
+                    continue
+                if any(part in skip for part in name.split('/')[:-1]):
+                    continue
+                n += 1
+            return n
     except Exception:
         return None
 
@@ -1985,6 +2003,20 @@ def print_app_report(app, rep, max_report):
         print('RESULT: PASS')
 
 
+def patch_only_tree(root):
+    """(number of patch files, whether the tree carries an app manifest) under root."""
+    patches = 0
+    manifest = False
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in ('.git', '.gradle', 'build', 'node_modules')]
+        for fn in filenames:
+            if fn.endswith(('.patch', '.diff')):
+                patches += 1
+            elif fn == 'AndroidManifest.xml':
+                manifest = True
+    return patches, manifest
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description="Ahmed's rules gate for every app build.")
     ap.add_argument('--app', help='app key from the allowlist')
@@ -2035,6 +2067,16 @@ def main(argv):
         if not got:
             print('warning: could not read applicationId from %s; identity not verified'
                   % args.source, file=sys.stderr)
+
+    # patch-only guard: a release whose source zip carries the mods and not the app looks like a
+    # source tree to every rule and passes them vacuously - nothing to read, nothing to fail.
+    # Refuse it by name instead of reporting a green result about an app that was never opened.
+    patches, has_manifest = patch_only_tree(args.source)
+    if patches and not has_manifest:
+        print('patch-only source tree: %s carries %d patch file(s) and no AndroidManifest.xml. '
+              'This is the mod set, not the app; apply the patches and point --source at the applied '
+              'tree. Nothing was checked.' % (args.source, patches), file=sys.stderr)
+        return 2
 
     # completeness guard: an interrupted extraction leaves a tree that looks normal and
     # silently under-reports. Compare the tree against the archive it came from.

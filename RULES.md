@@ -29,7 +29,7 @@ is always the full number.
 | trackers | Firebase, Crashlytics, Sentry, GlitchTip, AppsFlyer, Adjust, analytics and ad SDKs, `google-services.json`, Google API keys |
 | links | any `http`/`https` URL in strings, layouts or code that is not on the app's allowlist |
 | updates | self-update code, version checks, `market://` or Play Store links |
-| secrets | keystore/`.jks`/`.p12`/`key.properties`/`google-services.json` files, signing passwords written as literals, private keys, tokens |
+| secrets | keystore/`.jks`/`.p12`/`key.properties`/`google-services.json` files, signing passwords written as literals, private keys, tokens. A GitHub token must carry a digit, so a label that spells out the shape of one is not a finding |
 | secrets_apk | key material inside the APK |
 | sigcheck | signature verification code (PackageManager signature reads and hash comparisons) |
 | permissions | a permission in the app manifest that is not on the app's allowlist |
@@ -246,3 +246,18 @@ must be answerable by it. This is the check that would have caught tonight on th
 the APK carried `en-US` only while the app offered `ar`. The resource table is a proxy for the
 generated locale config - they come from the same folders - and it is proven against Morphe's next
 APK before anyone relies on it.
+
+## Patch-only trees are refused
+
+A repository can publish the mod set and not the app: privacy-browser-arabic at `v3.20.1-ar5` is ten
+`.patch` files and a README, newpipe-arabic at `v0.29.4-ar6` is `mods/`, shizukuplus-arabic is twelve
+patches and two `_mod.apk`. Every rule would pass such a tree by finding nothing in it. The gate now
+refuses it by name - patches present, no `AndroidManifest.xml` - and exits 2 without reporting a
+result. Their release source zips are full applied trees, so a sweep of the release is not affected;
+the refusal is for the day a release ships the patches themselves.
+
+## The GitHub token pattern
+
+`ghp_` and `github_pat_` matches must contain a digit. A real token is machine-generated and does;
+Morphe's `settings_advanced_github_pat_export_include_label` writes out the shape of a token in a
+label and has none, so the rule stopped failing an app for its own help text.
