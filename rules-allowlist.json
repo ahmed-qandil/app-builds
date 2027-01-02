@@ -227,7 +227,7 @@
   "shizuku-next": {
    "name": "Shizuku Next",
    "repo": "ahmed-qandil/shizuku-next-custom",
-   "version": "v14.0.48-ar1",
+   "version": "v14.0.49-ar1",
    "internet": true,
    "notification_permission": "allowed",
    "permissions": [
