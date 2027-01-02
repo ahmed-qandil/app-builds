@@ -13,3 +13,7 @@ app.pwhs.universalinstaller:install_error_conflict_downgrade_guidance  # Univers
 app.pwhs.universalinstaller:install_error_incompatible_sdk_guidance    # Universal Installer: says the APK being installed needs a newer Android than this device runs
 app.pwhs.universalinstaller:install_prompt_notif_downgrade            # Universal Installer: warns that installing will replace a newer version with an older one
 dev.zwander.installwithoptions:install_error_downgrade                # Install with Options: same downgrade warning for the APK being installed
+app.morphe.manager:home_app_info_app_update_available              # Morphe: a newer version of the app being patched exists and the dialog tells the user to patch it again (InstalledAppInfoDialog.kt). Checked in the tree: the string itself says "The patch sources support a newer version of this app. Patch it again to move to it".
+app.morphe.manager:home_app_info_app_update_available_description  # Morphe: the same notice spelled out (strings.xml:574), about the patched app, never about Morphe.
+app.morphe.manager:home_app_info_patch_update_available            # Morphe: a newer patch for the patched app exists (InstalledAppInfoDialog.kt:820).
+app.morphe.manager:sources_update_unavailable                      # Morphe: a patch source had nothing newer to download when the user checked it (PatchBundleUpdater.kt:198 and :319). Morphe's own self-update path is gone from this build and the tree-level updates rule passes on it.

@@ -5,3 +5,5 @@
 
 update_available  # Aurora Store: a counter of updates available for the user's OTHER installed apps (e.g. "%d updates available"). It is not an update of Aurora itself; the self-update rule is what the gate is for.
 bug_report  # MDPC: the device-owner "تقرير الأخطاء" row. The user's change list for 7.3.0-ar4 keeps this row on purpose ("do NOT touch"); it opens a bug report, it is not an About/donate/rate entry.
+logs  # Morphe: the title of the patch-run report dialog (PatchRunReportDialog.kt:108), the log of a patch run the user just made. It is not a debug-log export and nothing in the app writes one to a file.
+whats_new  # Morphe: the "what's new" changelog of the app being patched (InstalledAppInfoDialog), of a batch run (BatchPatcherScreen) and of a patch source (SourceManagementDialogs). It is the patched app's changelog, not Morphe's.
