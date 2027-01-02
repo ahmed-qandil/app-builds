@@ -213,9 +213,18 @@ class Source:
                 if f.endswith('AndroidManifest.xml') and not NON_SHIPPED.search(f)]
 
     def app_manifest(self):
-        """The app module's manifest: <root>/app first, then the launcher, then shortest."""
-        mine = [m for m in self.manifests()
-                if m.startswith('app/') or m == 'app/src/main/AndroidManifest.xml']
+        """The app module's manifest: app/src/main first, then other app/ manifests, then the
+        launcher, then shortest.
+
+        app/src/main is named first because a flavour's manifest is not the app: Aurora Store
+        carries app/src/huawei and app/src/preload beside app/src/main, and picking the
+        alphabetically-first app/ manifest read the Huawei variant - two permissions, neither
+        of them the ones the app asks for - and seeded an allowlist entry from it.
+        """
+        main = [m for m in self.manifests() if m.endswith('app/src/main/AndroidManifest.xml')]
+        if main:
+            return sorted(main, key=lambda p: (p.count('/'), p))[0]
+        mine = [m for m in self.manifests() if m.startswith('app/')]
         if mine:
             return sorted(mine, key=lambda p: (p.count('/'), p))[0]
         best = None

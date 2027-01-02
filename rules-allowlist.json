@@ -8,7 +8,8 @@
  "notification_allowed_reason": {
   "shizuku-next": "pairs with the Shizuku service and shows its state",
   "ashellyou": "pairs with an external service (Shizuku / ADB)",
-  "vlc": "media-session and playback notification, declared but never requested"
+  "vlc": "media-session and playback notification, declared but never requested",
+  "aurora": "download, update and error notifications; declared in the manifest and never requested at runtime"
  },
  "apps": {
   "termux": {
@@ -466,15 +467,63 @@
    "repo": "ahmed-qandil/aurora-store-arabic",
    "version": "v4.8.6-ar4",
    "internet": true,
-   "notification_permission": "denied",
+   "notification_permission": "allowed",
    "permissions": [
     {
-     "permission": "android.permission.INSTALL_PACKAGES",
+     "permission": "android.permission.INTERNET",
+     "why": "the store talks to the Aurora API; without it there is no app"
+    },
+    {
+     "permission": "android.permission.ACCESS_NETWORK_STATE",
+     "why": "checks whether the network is up before a request, so a download fails with a message instead of a crash"
+    },
+    {
+     "permission": "android.permission.FOREGROUND_SERVICE",
+     "why": "downloads and installs run in a foreground service so they are not killed mid-way"
+    },
+    {
+     "permission": "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+     "why": "the same service, typed as data sync on Android 14+, which requires the matching type"
+    },
+    {
+     "permission": "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+     "why": "the user can exempt the app so a scheduled update check or a download is not killed; asked from the updates screen"
+    },
+    {
+     "permission": "android.permission.READ_EXTERNAL_STORAGE",
+     "why": "reads the OBB directory to fetch APK expansion files for games and large apps"
+    },
+    {
+     "permission": "android.permission.WRITE_EXTERNAL_STORAGE",
+     "why": "the same OBB directory, on versions before Android 10; requested at runtime only when the user installs an app with expansion files"
+    },
+    {
+     "permission": "android.permission.QUERY_ALL_PACKAGES",
+     "why": "the app's function is listing the user's installed apps to check them for updates"
+    },
+    {
+     "permission": "android.permission.REQUEST_INSTALL_PACKAGES",
      "why": "installing the APK the user picked is the app's function"
     },
     {
-     "permission": "android.permission.DELETE_PACKAGES",
+     "permission": "android.permission.REQUEST_DELETE_PACKAGES",
      "why": "uninstalling an app from the app's own list is the same function"
+    },
+    {
+     "permission": "android.permission.ENFORCE_UPDATE_OWNERSHIP",
+     "why": "silent update of apps the user installed through Aurora, which Android 14 gates on installer ownership"
+    },
+    {
+     "permission": "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
+     "why": "installs an update without the confirm dialog once the user turned automatic updates on"
+    },
+    {
+     "permission": "android.permission.POST_NOTIFICATIONS",
+     "why": "declared for the download, update and error notifications; the app never asks for it at runtime (the launcher in UpdatesPreferenceScreen is declared and never launched), the same shape as VLC"
+    },
+    {
+     "permission": "android.permission.USE_CREDENTIALS",
+     "why": "lets the user sign in to their own Google account through microG; deprecated and capped at API 22 in the manifest"
     }
    ],
    "arabic_missing_ok": [],

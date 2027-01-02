@@ -247,6 +247,14 @@ the APK carried `en-US` only while the app offered `ar`. The resource table is a
 generated locale config - they come from the same folders - and it is proven against Morphe's next
 APK before anyone relies on it.
 
+## Which manifest the gate reads
+
+`app/src/main/AndroidManifest.xml` first, then any other manifest under `app/`, then a manifest that
+declares a LAUNCHER activity, then the shortest path. A flavour's manifest is not the app: Aurora
+Store carries `app/src/huawei` and `app/src/preload` beside `app/src/main`, and the alphabetical
+tie-break read the Huawei variant - two permissions, neither of them the ones the app asks for. The
+permissions rule and the notification rule both read this manifest.
+
 ## Patch-only trees are refused
 
 A repository can publish the mod set and not the app: privacy-browser-arabic at `v3.20.1-ar5` is ten
