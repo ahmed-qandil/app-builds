@@ -626,6 +626,12 @@ def rule_locales_source(src, app, rep):
                 break
             if lang and lang not in allowed:
                 bad.append((f, 0, 'locale folder "%s-%s"' % (folder, qual)))
+            elif lang == 'ar' and re.search(r'(?:^|-)r[A-Z]{2}(?:-|$)', qual):
+                # Arabic lives in values-ar. A region split (values-ar-rSA) means the phone
+                # asks for ar-SA, finds no exact match, and can fall back to English while
+                # the strings it needs are sitting right there.
+                bad.append((f, 0, 'Arabic split by region: "%s-%s" (Arabic belongs in values-ar)'
+                            % (folder, qual)))
     if bad:
         rep.add('locales', 'fail', bad, 'only Arabic and English may exist in the source')
     else:
