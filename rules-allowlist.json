@@ -1471,7 +1471,7 @@
    "secrets_allow": [
     "app/src/main/java/app/morphe/manager/ui/screen/settings/advanced/AccessTokensSection.kt:164",
     "app/src/main/res/values/strings.xml:940",
-    "app/src/main/res/values-ar-rSA/strings.xml:890"
+    "app/src/main/res/values-ar/strings.xml:890"
    ],
    "nonnull_allow": [
     "app/src/main/java/app/morphe/manager/ui/viewmodel/ImportExportViewModel.kt",
