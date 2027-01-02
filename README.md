@@ -22,15 +22,27 @@ repository. Read this before adding anything here.
 - the per-app check scripts used by individual apps.
 - `guard.py` — the guard described above.
 - one generic workflow, `.github/workflows/build.yml`, that takes the app as an input.
+- `recipe.py` and `recipes/<app>.json` — what a tree does differently from the default (module, Gradle and JDK, SDK packages, which APK ships, a `local.properties` its build reads).
+- `RULES.md` — the rules gate's own documentation.
 
 ## How a build runs
 
-`build.yml` is started by hand with three inputs: the app key, the ref to build
-and an optional release tag. It resolves the app key to a private repository
-through the map kept in the private `app-catalog` repository, checks that
-repository out at the ref with a token held as a secret, runs the gates, builds,
-and publishes to that repository's release. Nothing is written back to this
-repository at any point.
+A build starts from a trigger file, one per app: `triggers/<app>.json`, holding
+`{"app", "ref", "publish", "release_tag", "attempt"}`. Committing that file is the
+request; a push must change exactly one trigger file or the run fails rather than
+guess which app was meant. `build.yml` can also be started by hand with the same
+values as inputs. It resolves the app key to a private repository through the map
+kept in the private `app-catalog` repository, checks that repository out at the
+ref with a token held as a secret, runs the gates, builds, and publishes to that
+repository's release. Nothing is written back to this repository at any point.
+
+## Tokens
+
+Two tokens exist and they are not interchangeable. Pushing to this repository
+needs the `instinct-apps-builder` token; the older repo-push token is refused with
+403 and should not be tried. The runner reads the private app repositories and
+publishes their releases with `PRIVATE_REPO_TOKEN`, a repository secret; no agent
+holds it. Every build agent pushes here with `instinct-apps-builder` only.
 
 ## Telling the owner what changes on his phone
 
