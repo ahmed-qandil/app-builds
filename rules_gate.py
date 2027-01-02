@@ -384,6 +384,10 @@ def is_english_literal(value):
         return False
     if len(v) <= 3 and ' ' not in v:
         return False                      # a glyph such as "Aa", a unit, a two-letter code
+    if v.lower() in ('true', 'false', 'null', 'none', 'ok'):
+        return False                      # a value being shown, not a word to translate
+    if re.fullmatch(r'[\w{}%:.,\-/\\\s]*[{%%][\w{}%:.,\-/\\\s]*', v):
+        return False                      # "{name}_{n:02}" and friends are patterns, not prose
     return True
 
 
@@ -1558,12 +1562,55 @@ def rule_trackers(src, app, rep):
         rep.add('trackers', 'pass')
 
 
+# A link is only a finding where he can meet it: in code that ships, or in a string that shipped
+# code actually reads. A URL in gradle.properties, a licence file, a vendored .js bundle or the docs
+# folder reaches nobody, and flagging it buries the ones that do.
+NOT_A_LINK_SOURCE = re.compile(
+    r'(^|/)(build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.properties|'
+    r'gradle-wrapper\.properties|docs?/|assets/|licenses?/|[^/]*LICENSE[^/]*|'
+    r'[^/]*\.(md|sh|yml|yaml|py|txt|cfg|js|html|json|pro)$)', re.I)
+
+
+def _referenced_string_names(src):
+    """Every resource name shipped code names, so a URL in a dead string is not a link."""
+    names = set()
+    for f in src.by_ext({'.kt', '.java', '.xml'}):
+        if not ships(f):
+            continue
+        text = src.read(f)
+        names.update(re.findall(r'R\.string\.([A-Za-z0-9_]+)', text))
+        names.update(re.findall(r'@string/([A-Za-z0-9_]+)', text))
+    return names
+
+
 def rule_links(src, app, rep):
     viol = []
+    referenced = _referenced_string_names(src)
     for f in src.by_ext(set(CODE_EXT)):
         if f.endswith(('.md', '.sh', '.yml', '.yaml', '.py', '.txt', '.cfg')):
             continue
         if not ships(f) or re.search(r'Test\.(kt|java|dart)$', f):
+            continue
+        if NOT_A_LINK_SOURCE.search(f):
+            continue
+        # a URL inside a values string counts only when shipped code reads that string
+        if re.search(r'/res/values[^/]*/', f):
+            name = None
+            for i, line in enumerate(src.read(f).splitlines(), 1):
+                m = re.search(r'<string name="([^"]+)"[^>]*>([^<]*)</string>', line)
+                if m and re.search(r'https?://', m.group(2)):
+                    name = m.group(1)
+                    if name not in referenced:
+                        continue
+                    for u in re.finditer(r'https?://[^\s"\'<>)\]]+', m.group(2)):
+                        url = u.group(0)
+                        if not re.search(r'[A-Za-z0-9]', url.split('://', 1)[1]):
+                            continue
+                        if any(noise in url for noise in LINK_NOISE):
+                            continue
+                        if any(allow in url for allow in app.links_allow):
+                            continue
+                        viol.append((f, i, url[:120]))
             continue
         raw_text = src.read(f)
         text = strip_xml_comments(raw_text) if f.endswith('.xml') else raw_text
