@@ -1,7 +1,7 @@
 {
  "app": "vlc",
  "ref": "source-3.7.2-ar4",
- "publish": true,
- "release_tag": "v3.7.2-ar4",
- "attempt": 31
+ "publish": false,
+ "release_tag": "",
+ "attempt": 32
 }
