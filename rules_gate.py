@@ -373,10 +373,7 @@ def parse_strings(src, res_root):
             if not name:
                 continue
             translatable = el.get(TOOLS_NS + 'ignore') is None and el.get('translatable') != 'false'
-            if el.tag == 'string':
-                value = ''.join(el.itertext())
-            else:
-                value = ''.join(''.join(item.itertext()) for item in el)
+            if el.tag == 'string-array':
                 # An array whose items are all resource references carries no text of its own:
                 # each item resolves in the reader's locale on its own, so the array needs no
                 # Arabic copy and asking for one asks for a duplicate.
@@ -384,6 +381,10 @@ def parse_strings(src, res_root):
                 items = [i for i in items if i]
                 if items and all(i.startswith('@') for i in items):
                     translatable = False
+            if el.tag == 'string':
+                value = ''.join(el.itertext())
+            else:
+                value = ''.join(''.join(item.itertext()) for item in el)
             out[name] = (value, translatable)
     return out
 
@@ -471,12 +472,19 @@ def apk_locales(apk_path):
                 langs.add(lang)
     return langs
 
+
+LEANBACK_LAUNCHER = 'LEANBACK_LAUNCHER'
+TV_FEATURE_REQUIRED = re.compile(
+    r'android\.software\.leanback[^>]{0,200}?android:required\s*=\s*"true"', re.S)
+
+
+
 def rule_xml_wellformed(src, app, rep):
     """Every XML the tree ships must parse.
 
-    A layout with an unclosed tag is not a style problem: the resource step fails and
-    nothing compiles. A text-level rule that looks for attributes cannot see it, and a
-    build is a slow way to find out, so the tree is parsed here first.
+    A layout with an unclosed tag is not a style problem: the resource step fails and nothing
+    compiles. A text-level rule that looks for attributes cannot see it, and a build is a slow
+    way to find out, so the tree is parsed here first.
     """
     bad = []
     for rel in src.by_ext({'.xml'}):
@@ -489,73 +497,103 @@ def rule_xml_wellformed(src, app, rep):
         except OSError:
             continue
     if bad:
-        rep.add('xml_wellformed', 'fail', violations=bad,
-                note='%d XML file(s) do not parse; the build stops at the resource step' % len(bad))
+        rep.add('xml_wellformed', 'fail', bad,
+                '%d XML file(s) do not parse; the build stops at the resource step' % len(bad))
     else:
         rep.add('xml_wellformed', 'pass', note='%d XML file(s) parse' % len(src.by_ext({'.xml'})))
 
-
 def rule_launcher_exception(src, app, rep):
-    """A module that switched the launcher check off must stay a module without a launcher.
+    """A launcher exception must be honest, and a TV claim must carry a TV launcher.
 
-    MissingLeanbackLauncher asks "where is your TV launcher", and a library module's honest
-    answer is "not this module's question". That exception is only honest while the module
-    really has no launcher and while the launcher the app does use is still declared somewhere
-    in the tree, so both halves are checked here instead of being remembered.
+    MissingLeanbackLauncher asks "where is your TV launcher". Two ways it is answered here,
+    neither of which is "the tree simply has no TV launcher":
+
+    1. A manifest that claims TV support (`android.software.leanback` required=true, or a
+       leanback intent filter) without a LEANBACK_LAUNCHER is the defect lint reports, whether
+       or not anyone switched the check off.
+    2. A module that switches the check off must stay a module without a launcher, and the
+       tree must still declare the TV launcher the exception is about.
+
+    A phone-only app with no TV launcher and no exception passes: that is a phone app, not a
+    defect. The app module must still declare some launcher, or the app cannot be opened.
     """
+    manifests = src.manifests()
+    texts = {}
+    for m in manifests:
+        try:
+            texts[m] = src.read(m)
+        except OSError:
+            texts[m] = ''
+    has_leanback = any(LEANBACK_LAUNCHER in t for t in texts.values())
+
+    violations = []
+    for m in manifests:
+        t = texts[m]
+        if LEANBACK_LAUNCHER in t:
+            continue
+        if TV_FEATURE_REQUIRED.search(t) or 'category.LEANBACK' in t:
+            violations.append((m, 0,
+                               'this manifest claims TV support but declares no '
+                               'LEANBACK_LAUNCHER, which is exactly what MissingLeanbackLauncher '
+                               'reports. Fix: add the TV launcher, or set '
+                               'android.software.leanback required="false".'))
+
     off = []
     for rel in src.files:
-        if rel.endswith('build.gradle'):
-            module = rel.rsplit('/build.gradle', 1)[0]
+        if rel.endswith('build.gradle') or rel.endswith('build.gradle.kts'):
+            module = rel.rsplit('/build.gradle', 1)[0].rsplit('/build.gradle.kts', 1)[0]
         elif rel.endswith('lint.xml'):
             module = rel.rsplit('/lint.xml', 1)[0]
         else:
             continue
-        text = src.read(rel)
+        try:
+            text = strip_comments(src.read(rel))
+        except OSError:
+            continue
         if 'MissingLeanbackLauncher' in text and module not in off:
             off.append(module)
-    has_leanback = any('LEANBACK_LAUNCHER' in src.read(m) for m in src.manifests())
-    # No exception in the tree means the question was never switched off, so there is nothing for
-    # this rule to answer. It used to fail every app without a TV launcher, exception or not.
-    if not off:
-        rep.add('launcher_exception', 'pass', note='no launcher check is switched off in the tree')
-        return
-    if not has_leanback:
-        rep.add('launcher_exception', 'fail',
-                violations=[('AndroidManifest.xml', 0,
-                             'no manifest in the tree declares LEANBACK_LAUNCHER, so the reason '
-                             'written for the switched-off launcher check is no longer true')],
-                note='the tree has no TV launcher at all')
-        return
-    violations = []
+
+    if off and not has_leanback:
+        violations.append((off[0] + '/lint.xml', 0,
+                           'the launcher check is switched off in %s, but no manifest in the tree '
+                           'declares LEANBACK_LAUNCHER, so the reason written for the exception is '
+                           'no longer true.' % off[0]))
     for module in off:
-        mine = [m for m in src.manifests() if m.startswith(module + '/')]
-        # A module whose own main manifest carries the launcher is the module that answers the
-        # question, and the exception there can only be about a variant manifest that carries
-        # none. Any other module that grows a launcher is hiding a real finding.
+        mine = [m for m in manifests if m.startswith(module + '/')]
         main = [m for m in mine if '/src/main/' in m or m == module + '/AndroidManifest.xml']
         variants = [f for f in src.files
                     if f.startswith(module + '/src/') and f.endswith('/AndroidManifest.xml')
                     and '/src/main/' not in f]
-        # The one honest case with a launcher in the module: the module owns the app's launcher in
-        # its main manifest and the finding came from a variant manifest that carries none. Then
-        # the question is answered, in that module, and the exception is about the variant.
-        if variants and any('LEANBACK_LAUNCHER' in src.read(m) for m in main):
-            continue
+        if variants and any(LEANBACK_LAUNCHER in texts.get(m, '') for m in main):
+            continue          # the module answers the question; the exception is about a variant
         for m in mine:
-            text = src.read(m)
-            if 'LEANBACK_LAUNCHER' in text or 'category.LAUNCHER' in text:
+            t = texts.get(m, '')
+            if LEANBACK_LAUNCHER in t or 'category.LAUNCHER' in t:
                 violations.append((m, 0,
-                                   'this module now declares a launcher, so the launcher check '
-                                   'must be switched back on in %s' % module))
-    if violations:
-        rep.add('launcher_exception', 'fail', violations=violations,
-                note='%d module(s) carry a launcher with the check switched off' % len(violations))
-    else:
-        rep.add('launcher_exception', 'pass',
-                note='%d library module(s) have the launcher check off and none declares a launcher; '
-                     'the tree declares LEANBACK_LAUNCHER' % len(off))
+                                   'this module declares a launcher, so the launcher check must be '
+                                   'switched back on in %s' % module))
 
+    # Whether an app has a launcher at all is not decidable from the tree: Morphe injects its
+    # launcher as activity-aliases generated by the build, and a flavor manifest can carry one.
+    # So a missing launcher is a note, never a failure - the two failures above are the ones
+    # that are true or false from the tree alone.
+    note_extra = ''
+    app_manifest = src.app_manifest()
+    if app_manifest and not any('category.LAUNCHER' in t or LEANBACK_LAUNCHER in t
+                                for t in texts.values()):
+        note_extra = ('; no launcher is declared in the tree - fine if the build generates one, '
+                      'a problem if it does not')
+
+    if violations:
+        rep.add('launcher_exception', 'fail', violations,
+                'launcher exceptions must be honest and TV claims need a TV launcher')
+    else:
+        note = 'phone launcher only, no TV claim and no exception'
+        if has_leanback:
+            note = 'LEANBACK_LAUNCHER declared'
+        if off:
+            note += '; %d module(s) switch the launcher check off honestly' % len(off)
+        rep.add('launcher_exception', 'pass', note=note + note_extra)
 
 def rule_locales_source(src, app, rep):
     bad = []
@@ -1126,12 +1164,12 @@ def rule_permissions(src, app, rep):
         rep.add('permissions', 'fail', viol,
                 '%d declared, %d allowed' % (len(perms), len(allowed)))
     else:
-        whys = [e for e in app.permissions if isinstance(e, dict)]
         note = '%d declared, all allow-listed' % len(perms)
-        if whys:
-            note += ' (' + '; '.join('%s: %s' % (e['permission'].split('.')[-1], e.get('why', '')) for e in whys) + ')'
         if missing:
             note += '; allow-listed but absent: ' + ', '.join(p.split('.')[-1] for p in missing)
+        whys = [e for e in app.permissions if isinstance(e, dict)]
+        if whys:
+            note += ' (' + '; '.join('%s: %s' % (e['permission'].split('.')[-1], e.get('why', '')) for e in whys) + ')'
         rep.add('permissions', 'pass', note=note)
 
 
@@ -1245,12 +1283,11 @@ def rule_links(src, app, rep):
                 viol.append((f, i, url[:120]))
     if viol:
         rep.add('links', 'fail', viol, 'no http/https links except the allow-listed ones')
+    elif app.links_why:
+        rep.add('links', 'pass', None,
+                'allowed with a reason: ' + '; '.join(f'{k} ({v})' for k, v in app.links_why.items()))
     else:
-        if app.links_why:
-            rep.add('links', 'pass', None,
-                    'allowed with a reason: ' + '; '.join(f'{k} ({v})' for k, v in app.links_why.items()))
-        else:
-            rep.add('links', 'pass')
+        rep.add('links', 'pass')
 
 
 def rule_updates(src, app, rep):
@@ -1359,15 +1396,6 @@ def rule_secrets_apk(app, rep, apk):
                 name = info.filename
                 if not SECRET_FILE.search(name):
                     continue
-                if name.lower().endswith('.pem'):
-                    # A PEM that carries only certificates is a public CA bundle, not a secret;
-                    # only a private key block in it is a finding.
-                    try:
-                        blob = zf.read(name)
-                    except Exception:
-                        blob = b''
-                    if b'PRIVATE KEY' not in blob:
-                        continue
                 if name.startswith('assets/') and any(
                         k == name or k.endswith('/' + name) for k in assets):
                     continue
@@ -1601,9 +1629,9 @@ def default_allowlist():
     return os.path.join(here, 'rules-allowlist.json')
 
 
-RULE_ORDER = ['xml_wellformed', 'launcher_exception', 'locales', 'locale_filter', 'locale_config', 'locales_apk', 'arabic',
-              'hardcoded', 'logs', 'nonnull', 'internet', 'trackers', 'links', 'updates', 'secrets',
-              'secrets_apk', 'sigcheck', 'permissions', 'notification', 'lint', 'a11y']
+RULE_ORDER = ['xml_wellformed', 'launcher_exception', 'locales', 'locale_filter', 'locale_config', 'locales_apk', 'arabic', 'hardcoded', 'logs',
+              'nonnull', 'internet', 'trackers', 'links', 'updates', 'secrets', 'secrets_apk',
+              'sigcheck', 'permissions', 'notification', 'lint', 'a11y']
 
 
 def run(app, source, apk, aapt2, lint_xml, max_report, quiet=False):
