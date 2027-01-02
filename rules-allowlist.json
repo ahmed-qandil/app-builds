@@ -7,7 +7,8 @@
  },
  "notification_allowed_reason": {
   "shizuku-next": "pairs with the Shizuku service and shows its state",
-  "ashellyou": "pairs with an external service (Shizuku / ADB)"
+  "ashellyou": "pairs with an external service (Shizuku / ADB)",
+  "vlc": "media-session and playback notification, declared but never requested"
  },
  "apps": {
   "termux": {
@@ -948,7 +949,7 @@
    "repo": "ahmed-qandil/vlc-arabic",
    "version": "v3.7.2-ar3",
    "internet": true,
-   "notification_permission": "denied",
+   "notification_permission": "allowed",
    "permissions": [
     "${applicationId}.MEDIA",
     "android.permission.ACCESS_NETWORK_STATE",
