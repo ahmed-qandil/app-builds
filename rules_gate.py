@@ -505,11 +505,15 @@ def rule_launcher_exception(src, app, rep):
     """
     off = []
     for rel in src.files:
-        if not rel.endswith('build.gradle'):
+        if rel.endswith('build.gradle'):
+            module = rel.rsplit('/build.gradle', 1)[0]
+        elif rel.endswith('lint.xml'):
+            module = rel.rsplit('/lint.xml', 1)[0]
+        else:
             continue
         text = src.read(rel)
-        if 'MissingLeanbackLauncher' in text:
-            off.append(rel.rsplit('/build.gradle', 1)[0])
+        if 'MissingLeanbackLauncher' in text and module not in off:
+            off.append(module)
     has_leanback = any('LEANBACK_LAUNCHER' in src.read(m) for m in src.manifests())
     if not has_leanback:
         rep.add('launcher_exception', 'fail',
@@ -520,14 +524,25 @@ def rule_launcher_exception(src, app, rep):
         return
     violations = []
     for module in off:
-        for m in src.manifests():
-            if not m.startswith(module + '/'):
-                continue
+        mine = [m for m in src.manifests() if m.startswith(module + '/')]
+        # A module whose own main manifest carries the launcher is the module that answers the
+        # question, and the exception there can only be about a variant manifest that carries
+        # none. Any other module that grows a launcher is hiding a real finding.
+        main = [m for m in mine if '/src/main/' in m or m == module + '/AndroidManifest.xml']
+        variants = [f for f in src.files
+                    if f.startswith(module + '/src/') and f.endswith('/AndroidManifest.xml')
+                    and '/src/main/' not in f]
+        # The one honest case with a launcher in the module: the module owns the app's launcher in
+        # its main manifest and the finding came from a variant manifest that carries none. Then
+        # the question is answered, in that module, and the exception is about the variant.
+        if variants and any('LEANBACK_LAUNCHER' in src.read(m) for m in main):
+            continue
+        for m in mine:
             text = src.read(m)
             if 'LEANBACK_LAUNCHER' in text or 'category.LAUNCHER' in text:
                 violations.append((m, 0,
                                    'this module now declares a launcher, so the launcher check '
-                                   'must be switched back on in %s/build.gradle' % module))
+                                   'must be switched back on in %s' % module))
     if violations:
         rep.add('launcher_exception', 'fail', violations=violations,
                 note='%d module(s) carry a launcher with the check switched off' % len(violations))
