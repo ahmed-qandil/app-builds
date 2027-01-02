@@ -64,6 +64,10 @@ def main():
         text = open(default, encoding='utf-8').read()
         strings = set(re.findall(r'<string name="([^"]+)"', text))
         plurals = set(re.findall(r'<plurals name="([^"]+)"', text))
+        # A tree may keep its plurals in a file of their own next to the strings, as Morphe does
+        own = os.path.join(root, 'app', 'src', 'main', 'res', 'values', 'plurals.xml')
+        if os.path.exists(own):
+            plurals |= set(re.findall(r'<plurals name="([^"]+)"', open(own, encoding='utf-8').read()))
         res = glob.glob(os.path.join(root, 'app', 'src', 'main', 'res', '**', '*.xml'), recursive=True)
         for f in kt + res:
             body = open(f, encoding='utf-8').read()
