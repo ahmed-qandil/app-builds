@@ -72,6 +72,10 @@ def main():
         for f in kt + res:
             body = open(f, encoding='utf-8').read()
             for kind, name in re.findall(r'(?<!android\.)\bR\.(string|plurals)\.(\w+)', body):
+                # A name that ends where a template starts, R.string.settings_$id, is a name the
+                # code builds at runtime; nothing literal is missing for it
+                if name.endswith('_'):
+                    continue
                 if name not in (strings if kind == 'string' else plurals):
                     problems.append(f'{f}: {kind}/{name} is not defined')
             for name in re.findall(r'@string/(\w+)', body):
