@@ -129,7 +129,9 @@ class App:
         self.permissions = data.get('permissions')  # None = unknown, skip the equality check
         self.arabic_missing_ok = set(data.get('arabic_missing_ok', []))
         self.hardcoded_ok = data.get('hardcoded_ok', [])
-        self.logs_allow = data.get('logs_allow', [])
+        # a file-level allow, so each entry may carry its reason: "path" or {"path", "why"}
+        self.logs_allow = [e['path'] if isinstance(e, dict) else e for e in data.get('logs_allow', [])]
+        self.logs_why = {e['path']: e.get('why', '') for e in data.get('logs_allow', []) if isinstance(e, dict)}
         self.nonnull_allow = data.get('nonnull_allow', [])
         # an entry is a bare link, or {"link": ..., "why": ...} so the reason sits on the same line
         self.links_allow = [e['link'] if isinstance(e, dict) else e for e in data.get('links_allow', [])]
@@ -1106,6 +1108,9 @@ def rule_logs(src, app, rep):
     if viol:
         rep.add('logs', 'fail', viol, 'no log calls in code: Log.*, System.out/err, '
                 'printStackTrace(), println(), Timber')
+    elif app.logs_why:
+        rep.add('logs', 'pass', None,
+                'allowed with a reason: ' + '; '.join(f'{k} ({v})' for k, v in app.logs_why.items()))
     else:
         rep.add('logs', 'pass')
 

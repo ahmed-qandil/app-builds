@@ -255,7 +255,10 @@
    "arabic_missing_ok": [],
    "hardcoded_ok": [],
    "logs_allow": [
-    "shell/src/main/java/rikka/shizuku/shell/ShizukuShellLoader.java"
+    {
+     "path": "shell/src/main/java/rikka/shizuku/shell/ShizukuShellLoader.java",
+     "why": "rish console entry point: the client that runs in the terminal on the phone. Everything it writes - \"Server is not running\" then exit, the Android 8 broadcast fallback note, \"Entering shell...\", \"Class not found\", \"Make sure you have Shizuku v12.0.0 or above installed\", and the generic message helper - goes to the terminal of the person running the command. Console error output, not a log sink; removing it would make a failed run silent, which is a behaviour change."
+    }
    ],
    "nonnull_allow": [],
    "links_allow": [],
@@ -263,7 +266,7 @@
    "secrets_allow": [],
    "a11y_allow": [],
    "trackers_allow": [],
-   "notes": "notification permission: blanket ban - only apps that pair with an external service (Shizuku Next, Dhizuku, aShell You) may request it. Every other app failing this rule is a finding to fix, not an exception to record. logging: shell/src/main/java/rikka/shizuku/shell/ShizukuShellLoader.java is the rish console entry point - the client that runs in the terminal on the phone. Everything it writes (\"Server is not running\" then exit, the Android 8 broadcast fallback note, \"Entering shell...\", \"Class not found\" and \"Make sure you have Shizuku v12.0.0 or above installed\", and the generic message helper) goes to the terminal of the person running the command. It is console error output, not a log sink, and removing it would make a failed run silent, which is a behaviour change. The allow is file-level because the logs rule has no line-level form."
+   "notes": "notification permission: blanket ban - only apps that pair with an external service (Shizuku Next, Dhizuku, aShell You) may request it. Every other app failing this rule is a finding to fix, not an exception to record."
   },
   "installwithoptions": {
    "name": "Install with Options",
