@@ -7,7 +7,7 @@ on:
   # a source tree, and it is deleted in the next commit
   push:
     paths:
-      - 'triggers/next.json'
+      - 'triggers/*.json'
   workflow_dispatch:
     inputs:
       app:
@@ -48,6 +48,9 @@ jobs:
     steps:
       - name: Check out the tooling
         uses: actions/checkout@v4
+        with:
+          # the trigger is read from what this push changed, which needs the push's history
+          fetch-depth: 0
 
       - name: Guard
         run: python3 guard.py .
@@ -56,10 +59,26 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            # one well-known file: the push that changes it is the run, so two app
-            # requests can never be confused for each other
-            FILE=triggers/next.json
-            test -f "$FILE" || { echo "no trigger file in this push"; exit 1; }
+            # One file per app: triggers/<app>.json. Two agents building two apps cannot
+            # overwrite each other's request, and this push must carry exactly one of them.
+            BEFORE="${{ github.event.before }}"
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+              CHANGED=$(git ls-tree -r --name-only HEAD -- triggers | grep -E '^triggers/[^/]+\.json$' || true)
+            else
+              CHANGED=$(git diff --name-only "$BEFORE" HEAD -- triggers | grep -E '^triggers/[^/]+\.json$' || true)
+            fi
+            COUNT=$(printf '%s\n' "$CHANGED" | grep -c . || true)
+            if [ "$COUNT" -ne 1 ]; then
+              echo "a build is requested by exactly one triggers/<app>.json in a push; this push changed $COUNT"
+              printf '%s\n' "$CHANGED"
+              exit 1
+            fi
+            FILE=$(printf '%s\n' "$CHANGED" | head -1)
+            if [ "$FILE" = "triggers/next.json" ]; then
+              echo "triggers/next.json is retired: commit triggers/<app>.json instead"
+              exit 1
+            fi
+            test -f "$FILE" || { echo "trigger file $FILE is not in this tree"; exit 1; }
             # an explicit java in the trigger is an override; empty means the tree decides below
             echo "APP_JAVA_OVERRIDE=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('java',''))" "$FILE")" >> "$GITHUB_ENV"
             echo "trigger: $FILE"
