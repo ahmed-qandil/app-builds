@@ -36,6 +36,18 @@ kept in the private `app-catalog` repository, checks that repository out at the
 ref with a token held as a secret, runs the gates, builds, and publishes to that
 repository's release. Nothing is written back to this repository at any point.
 
+## Reading a failed build
+
+The lint step runs with `--continue`, so it produces the complete report even when
+it fails, and before it exits it prints every finding in that report under one
+group: one line per finding as `file:line [id/severity] message`. That includes the
+`NewApi`, `InlinedApi` and `UnusedAttribute` findings that were only warnings,
+because those are the next round waiting to happen. Read the list before touching
+the tree. Until it printed the whole report, each run named one file and the next
+run named the next one; the first run that carried this change listed the
+notification-permission finding and both leanback findings together, and they were
+fixed in one commit instead of three rounds.
+
 ## Tokens
 
 Two tokens exist and they are not interchangeable. Pushing to this repository
