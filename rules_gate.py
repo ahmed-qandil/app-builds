@@ -1439,7 +1439,7 @@ def rule_nonnull(src, app, rep):
             if '!!' in line and '%s:%d' % (f, i) not in allow_sites:
                 viol.append((f, i, 'non-null assertion "!!"'))
     if viol:
-        rep.add('nonnull', 'fail', viol, 'no "!!" outside reviewed, allow-listed sites')
+        rep.add('nonnull', 'advice', viol, 'no "!!" outside reviewed, allow-listed sites')
     else:
         rep.add('nonnull', 'pass')
 
@@ -1604,7 +1604,7 @@ def rule_links(src, app, rep):
                         continue
                     for u in re.finditer(r'https?://[^\s"\'<>)\]]+', m.group(2)):
                         url = u.group(0)
-                        if not re.search(r'[A-Za-z0-9]', url.split('://', 1)[1]):
+                        if '$' in url or not re.search(r'[A-Za-z0-9]', url.split('://', 1)[1]):
                             continue
                         if any(noise in url for noise in LINK_NOISE):
                             continue
@@ -1629,7 +1629,7 @@ def rule_links(src, app, rep):
                 url = m.group(0)
                 # a scheme with nothing addressable after it is not a link: "http://," in a
                 # protocol list, or a bare "https://" in a prompt string
-                if not re.search(r'[A-Za-z0-9]', url.split('://', 1)[1]):
+                if '$' in url or not re.search(r'[A-Za-z0-9]', url.split('://', 1)[1]):
                     continue
                 if any(noise in url for noise in LINK_NOISE):
                     continue

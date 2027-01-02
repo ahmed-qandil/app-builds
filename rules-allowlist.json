@@ -363,7 +363,20 @@
    "hardcoded_ok": [],
    "logs_allow": [],
    "nonnull_allow": [],
-   "links_allow": [],
+   "links_allow": [
+    {
+     "link": "http://localhost:4444",
+     "why": "the on-device proxy this browser can route through; it never leaves the phone"
+    },
+    {
+     "link": "https://www.mojeek.com/",
+     "why": "Mojeek is one of the search providers the app offers; the homepage is its search entry"
+    },
+    {
+     "link": "https://www.mojeek.com/search?q=",
+     "why": "the same search provider's query URL"
+    }
+   ],
    "updates_allow": [],
    "secrets_allow": [],
    "a11y_allow": [],
