@@ -1,7 +1,7 @@
 {
- "app": "vlc",
- "ref": "source-3.7.2-ar4",
+ "app": "morphe",
+ "ref": "main",
  "publish": false,
  "release_tag": "",
- "attempt": 23
+ "attempt": 1
 }
