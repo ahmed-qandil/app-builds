@@ -4,9 +4,6 @@
   "module": ":app",
   "module_dir": "app",
   "apk_pick": "",
-  "sdk_packages": [
-    "platforms;android-37",
-    "build-tools;37.0.0"
-  ],
+  "sdk_packages": [],
   "test_tasks": ":app:testDebugUnitTest :patcher-core:test"
 }
