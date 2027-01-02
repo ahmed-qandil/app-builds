@@ -1117,11 +1117,15 @@ def rule_locale_reachability(src, app, rep):
     "ar". Every English string had an Arabic value, so the Arabic rule passed - in a folder the
     device never resolved, and the app fell back to English on an ar-EG phone.
 
-    Two failures, both decidable:
-    1. A language shipped only in region folders. A region folder answers that region; a device
-       asking for the plain language, or another region of it, gets the default strings.
-    2. A locale the app claims - its locales_config.xml, or offered_locales in the allowlist - that
-       no folder can answer.
+    The line is about claims, not about languages:
+    1. Arabic shipped only in region folders is always a failure. No claim is needed - every app of
+       his is an Arabic app and plain "ar" is the setting the device actually holds.
+    2. Any other language shipped only in region folders fails only when the app itself claims that
+       language (locales_config.xml, or offered_locales in the allowlist). An app carrying AOSP's
+       region-split Bengali or Ukrainian because that is how upstream ships it has promised nobody
+       plain Bengali, so falling back is ordinary Android behaviour. That case is reported as a note
+       in the output, never as a failure.
+    3. A locale the app claims that no folder can answer is a failure.
     """
     shipped = shipped_locales(src)
     default_ar = default_is_arabic(src)
@@ -1129,25 +1133,36 @@ def rule_locale_reachability(src, app, rep):
     if default_ar:
         plain.add('ar')
 
-    bad = []
-    for lang, locs in sorted(shipped.items()):
-        if lang in plain:
-            continue
-        bad.append(('res/', 0,
-                    '"%s" is shipped only as %s. A region folder answers only that region, so a '
-                    'device set to plain "%s" or to another region of it falls back to the default '
-                    'strings. Fix: add values-%s (a plain language folder answers every region).'
-                    % (lang, ', '.join(sorted(locs)), lang, lang)))
-
+    # A claim means something the app actually publishes. The allowlist default ["ar", "en"] is not a
+    # claim by the app: an app with no locales_config and no offered_locales has promised nobody a
+    # picker, and a missing Arabic folder is the Arabic rule's finding, not this rule's.
     explicit = getattr(app, 'offered_locales', None) if app is not None else None
     cfg = [f for f in src.files if f.endswith('res/xml/locales_config.xml')]
     offered, source = (None, None)
     if cfg or explicit:
         offered, source = offered_locales(src, app)
+    claimed = {loc.partition('-')[0] for loc in (offered or [])}
+
+    bad = []
+    unclaimed = []
+    flagged = set()
+    for lang, locs in sorted(shipped.items()):
+        if lang in plain:
+            continue
+        if lang == 'ar' or lang in claimed:
+            flagged.add(lang)
+            bad.append(('res/', 0,
+                        '"%s" is shipped only as %s. A region folder answers only that region, so a '
+                        'device set to plain "%s" or to another region of it falls back to the default '
+                        'strings. Fix: add values-%s (a plain language folder answers every region).'
+                        % (lang, ', '.join(sorted(locs)), lang, lang)))
+        else:
+            unclaimed.append('%s only as %s' % (lang, ', '.join(sorted(locs))))
+
     if offered:
         for loc in offered:
             lang, _, region = loc.partition('-')
-            if lang == 'en' or lang in plain:
+            if lang == 'en' or lang in plain or lang in flagged:
                 continue
             have = shipped.get(lang, set())
             if region and ('%s-%s' % (lang, region.upper())) in have:
@@ -1162,6 +1177,10 @@ def rule_locale_reachability(src, app, rep):
         '; default values/ is Arabic' if default_ar else '')
     if offered:
         note += '; claims %s (%s)' % (', '.join(offered), source)
+    if unclaimed:
+        note += ('; note, not a failure: %s, and the app claims no plain language for them - that is '
+                 'how upstream ships them, so the fallback is ordinary Android behaviour'
+                 % ', '.join(unclaimed))
     if bad:
         rep.add('locale_reachability', 'fail', bad, note)
     else:

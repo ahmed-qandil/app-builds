@@ -214,14 +214,22 @@ manager shipped its Arabic in `values-ar-rSA` while its picker offered and store
 English string had an Arabic value, the Arabic rule passed, and the app fell back to English on an
 ar-EG phone.
 
-`locale_reachability` fails two things:
+The line this rule draws is about claims, not about languages.
 
-- **A language shipped only in region folders.** `values-ar-rSA` answers Saudi Arabia. A device set to
-  plain `ar`, or to `ar-EG`, falls through to the default strings. Fix: add `values-ar`.
-- **A locale the app claims that nothing answers.** The claim is `res/xml/locales_config.xml` when the
-  tree has one, otherwise `offered_locales` in the allowlist (default `["ar", "en"]`). CarrierIMS
-  listing German and MP Manager listing German, Spanish and Persian with no folders behind them both
-  fail here: the system picker offers a language and then shows English.
+- **Arabic shipped only in region folders always fails.** `values-ar-rSA` answers Saudi Arabia, and a
+  device set to plain `ar` or to `ar-EG` falls through to the default strings. No claim is needed:
+  every app of Ahmed's is an Arabic app and plain `ar` is the setting the device actually holds.
+  Fix: add `values-ar`.
+- **Any other language shipped only in region folders fails only when the app claims that language.**
+  Code on the Go carries AOSP's `bn-IN`, `uk-UA`, `zh-CN` and `zh-TW` because that is how upstream
+  ships them; it has promised nobody plain Bengali, so the fallback is ordinary Android behaviour.
+  That case is printed as a note with its reason, never as a failure, and it stays on the record.
+- **A locale the app claims that nothing answers fails.** The claim is `res/xml/locales_config.xml`
+  when the tree has one, otherwise `offered_locales` in the allowlist. CarrierIMS listing German and
+  MP Manager listing German, Spanish and Persian with no folders behind them both fail here: the
+  system picker offers a language and then shows English. The allowlist's `["ar", "en"]` default is
+  not a claim by the app - an app with neither a config nor `offered_locales` has promised nobody a
+  picker, and a missing Arabic folder is the Arabic rule's finding, not this one's.
 
 A plain language folder answers every region of that language, so `values-ar` serves an `ar-EG`
 device and also an `ar-SA` one. A default `values/` written in Arabic counts as plain Arabic - Ahmed's
