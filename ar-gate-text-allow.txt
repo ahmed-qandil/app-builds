@@ -17,3 +17,5 @@ app.morphe.manager:home_app_info_app_update_available              # Morphe: a n
 app.morphe.manager:home_app_info_app_update_available_description  # Morphe: the same notice spelled out (strings.xml:574), about the patched app, never about Morphe.
 app.morphe.manager:home_app_info_patch_update_available            # Morphe: a newer patch for the patched app exists (InstalledAppInfoDialog.kt:820).
 app.morphe.manager:sources_update_unavailable                      # Morphe: a patch source had nothing newer to download when the user checked it (PatchBundleUpdater.kt:198 and :319). Morphe's own self-update path is gone from this build and the tree-level updates rule passes on it.
+app.morphe.manager:patcher_storage_permission_description_legacy   # Morphe: tells the user to update the paths in their patch options because a patch option points at a path that cannot be read. تحديث المسارات is updating a folder path, not the app.
+app.morphe.manager:settings_system_apk_download_helper_auto_batch_description  # Morphe: the download helper checks every queued app for the newest version its patches support. أحدث إصدار is the queued app's version, not Morphe's.
