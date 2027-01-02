@@ -6,6 +6,7 @@
 """
 import argparse
 import glob
+import json
 import os
 import re
 import subprocess
@@ -41,6 +42,8 @@ def main():
     ap.add_argument('--suppressions')
     ap.add_argument('--tag', default='')
     ap.add_argument('--notes', default='', help='file with what changes on the phone, from the source tree')
+    ap.add_argument('--claims-report', default='',
+                    help='the gate report from the claims check, printed into the record')
     ap.add_argument('--out', required=True)
     args = ap.parse_args()
 
@@ -95,11 +98,26 @@ def main():
             lines.append("What changes on the phone, in the owner's words:")
             lines.extend('  ' + l for l in body)
 
+    claim_lines = []
+    if args.claims_report and os.path.exists(args.claims_report):
+        try:
+            report = json.load(open(args.claims_report, encoding='utf-8'))
+        except ValueError:
+            report = {}
+        rows = (report.get('rules') or {}).get('change_list_claims') or {}
+        if rows.get('violations') is not None:
+            claim_lines = [v[2] for v in rows['violations']]
+
     lines.append("")
     lines.append("What the reader should know about this build:")
     lines.append("  - every gate above ran on the tree this APK was built from, in one run")
     lines.append("  - the APK is unsigned: it is for the owner to sign and install himself")
-    lines.append("  - the source archive is generated from the same commit as the APK")
+    if claim_lines:
+        lines.append("  - the change list's claims, checked against this APK and this source zip:")
+        lines.extend('      ' + l for l in claim_lines)
+    else:
+        lines.append("  - no claims file ran for this build: nothing here was checked against the "
+                     "source archive's commit")
     open(args.out, 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
     print('\n'.join(lines))
 

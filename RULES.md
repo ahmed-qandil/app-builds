@@ -255,6 +255,40 @@ Store carries `app/src/huawei` and `app/src/preload` beside `app/src/main`, and 
 tie-break read the Huawei variant - two permissions, neither of them the ones the app asks for. The
 permissions rule and the notification rule both read this manifest.
 
+## Change-list claims
+
+A release note may only claim a removal that has been checked on the artifact. On 2027-01-02 two
+releases were published whose notes said a screen and its logging were gone: the APKs were clean, but
+the repositories at those tags still carried the code, so the source beside the build was not the
+source of the build. Nobody had asked the artifact the question the note answered.
+
+`ci/CLAIMS.json` in the app's source tree makes the note machine-readable, and `rules_gate.py
+--claims` checks it against the APK and the source zip that are about to be published:
+
+    python3 rules_gate.py --app carrierims --source src --apk app.apk --aapt2 /path/aapt2 \
+        --archive source.zip --claims src/ci/CLAIMS.json --tag-commit <sha the tag names>
+
+Every claim gets a verdict: pass, fail, or unverifiable. Any fail or unverifiable stops the release;
+there is no flag that turns an unverifiable claim into a pass. `publish_release.py` runs the check
+itself before it uploads anything, prints the verdicts into GATES.txt, and refuses the release when
+the notes carry a removal phrase (اتشال, removed, deleted, no longer) without a claims file, or when
+a claim id is missing from the notes as `[claim:<id>]`.
+
+Two kinds are implemented, the two that would have caught that night:
+
+- `source_commit` - the source zip's git-archive comment must equal the commit the tag names. A zip
+  with no comment (built by hand, repacked) fails. This is why `publish_release.py` now creates the
+  tag at the built commit, or refuses when the tag already points elsewhere: the workflow used to
+  build from a branch and publish under a tag, and GitHub created that tag at the default branch
+  head.
+- `manifest_exported` - no activity, service or receiver may be exported with no `android:permission`
+  unless it is a launcher or a system tile. An exported component needs no user action to be opened
+  by any app on the phone; NetForce 1.0.5-ar1 shipped exactly that.
+
+The rest of the kinds (`component_absent`, `strings_absent`, `dex_no_refs`, `class_absent`,
+`url_absent`, and their converses) are described in `claims/schema.json` and are refused as
+unverifiable until they are implemented, so a claim can never pass on a promise.
+
 ## Patch-only trees are refused
 
 A repository can publish the mod set and not the app: privacy-browser-arabic at `v3.20.1-ar5` is ten

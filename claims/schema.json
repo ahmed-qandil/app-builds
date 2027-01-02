@@ -1,0 +1,157 @@
+{
+  "schema": 1,
+  "about": "What a release note is allowed to claim. One file per release, at ci/CLAIMS.json in the app's own source tree (never in this tooling repo: no build input lives here), written by the build agent from the change list before the build. rules_gate.py checks it against the APK and the source zip that are about to be published; publish_release.py refuses the release when any claim fails or cannot be verified, and refuses notes that make a removal claim with no claim behind it.",
+  "fields": {
+    "schema": "always 1",
+    "app": "allowlist key; the gate refuses a claims file whose app is not the one being built",
+    "tag": "the release tag these claims belong to",
+    "version_code": "integer, checked against the APK",
+    "version_name": "string, checked against the APK",
+    "source": {
+      "zip": "the source zip asset name, exactly as published",
+      "zip_sha256": "sha256 of that zip; recorded in GATES.txt with the verdicts"
+    },
+    "claims": "list of claim objects: {id, kind, ...the kind's fields}"
+  },
+  "claim_ids": "lowercase slug, [a-z0-9][a-z0-9-]{2,60}, unique in the file, and present in the release notes as [claim:<id>]",
+  "kinds": {
+    "source_commit": {
+      "fields": [],
+      "passes_when": "the source zip's git-archive comment is a 40-hex commit and equals the commit the release tag points at",
+      "fails_when": "the comment is missing (a zip built by hand or repacked), the comment is not a sha, or it is a different commit",
+      "needs": "--archive and --tag-commit",
+      "why": "this is the claim that says the source beside the build is the source of the build. It caught two releases on 2027-01-02 whose zip came from a commit the tag does not name."
+    },
+    "manifest_exported": {
+      "fields": [
+        "name: a component class name, or \"*\" for every activity, service, receiver and provider"
+      ],
+      "passes_when": "every component in scope is either not exported, or declares android:permission, or is a launcher (MAIN/LAUNCHER intent filter) or a system tile (QS_TILE)",
+      "fails_when": "any component in scope has exported=true, no android:permission, and is neither a launcher nor a tile",
+      "needs": "--apk and --aapt2",
+      "why": "an exported component with no permission can be opened by any app on the phone, with no user action at all. NetForce 1.0.5-ar1 shipped exactly that."
+    },
+    "component_absent": {
+      "fields": [
+        "name",
+        "types: activity|service|receiver|provider",
+        "exported: true|false|null (optional)"
+      ],
+      "passes_when": "no component of those types carries that name in the binary manifest",
+      "needs": "--apk and --aapt2"
+    },
+    "component_present": {
+      "fields": [
+        "name",
+        "types",
+        "exported: true|false|null (optional)"
+      ],
+      "passes_when": "the component is present, and its exported flag matches when given",
+      "needs": "--apk and --aapt2"
+    },
+    "strings_absent": {
+      "fields": [
+        "names: list of resource names",
+        "locales: [\"*\"] or a list such as [\"ar\",\"en\"]"
+      ],
+      "passes_when": "none of the names exists in resources.arsc for the listed locales",
+      "needs": "--apk"
+    },
+    "strings_present": {
+      "fields": [
+        "names",
+        "locales"
+      ],
+      "passes_when": "every name exists in resources.arsc for the listed locales",
+      "needs": "--apk"
+    },
+    "dex_no_refs": {
+      "fields": [
+        "descriptor: a class descriptor such as Landroid/util/Log;"
+      ],
+      "passes_when": "no classes*.dex references the descriptor",
+      "needs": "--apk",
+      "why": "the honest form of \"the app writes no log\": a source grep can pass while a library logs, and a source grep can fail while nothing ships."
+    },
+    "class_present": {
+      "fields": [
+        "descriptor"
+      ],
+      "passes_when": "the descriptor appears in some classes*.dex",
+      "needs": "--apk"
+    },
+    "class_absent": {
+      "fields": [
+        "descriptor"
+      ],
+      "passes_when": "the descriptor appears in no classes*.dex",
+      "unverifiable_when": "the build is minified and the name is not a kept one (an activity, service, receiver or provider named in the manifest). There is no mapping file to lean on, and a guess is not a verdict.",
+      "needs": "--apk"
+    },
+    "url_absent": {
+      "fields": [
+        "url or pattern"
+      ],
+      "passes_when": "the string appears in neither the resource table values nor the dex string pool",
+      "needs": "--apk"
+    },
+    "url_present": {
+      "fields": [
+        "url or pattern"
+      ],
+      "passes_when": "the string appears in the resource table or the dex string pool",
+      "needs": "--apk"
+    }
+  },
+  "verdicts": {
+    "pass": "checked, and the claim holds",
+    "fail": "checked, and the claim does not hold; the release does not publish",
+    "unverifiable": "could not be checked with the inputs given, or the kind is not implemented yet; treated as a failure and the release waits",
+    "no_override": "there is no flag that turns an unverifiable claim into a pass. A claim without evidence is not a claim."
+  },
+  "implemented_kinds": [
+    "source_commit",
+    "manifest_exported"
+  ],
+  "pending_kinds": [
+    "component_absent",
+    "component_present",
+    "strings_absent",
+    "strings_present",
+    "dex_no_refs",
+    "class_absent",
+    "class_present",
+    "url_absent",
+    "url_present"
+  ],
+  "example": {
+    "schema": 1,
+    "app": "carrierims",
+    "tag": "v3.9.1-ar2",
+    "version_code": 110,
+    "version_name": "3.9.1-ar2",
+    "source": {
+      "zip": "carrierims-v3.9.1-ar2-source.zip",
+      "zip_sha256": "86a6462a642ab5d3acbb64fd05f7e29e2df03fefdaa8c519b5dbae1d100b7c44"
+    },
+    "claims": [
+      {
+        "id": "source-is-the-tag",
+        "kind": "source_commit"
+      },
+      {
+        "id": "log-screen-removed",
+        "kind": "component_absent",
+        "name": "io.github.vvb2060.ims.ui.LogcatActivity",
+        "types": [
+          "activity"
+        ]
+      },
+      {
+        "id": "no-exported-components",
+        "kind": "manifest_exported",
+        "name": "*"
+      }
+    ]
+  }
+}

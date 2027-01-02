@@ -323,8 +323,18 @@ jobs:
           EXTRA=()
           if [ -n "$APK_ASSET" ]; then EXTRA+=(--apk-asset-name "$APK_ASSET"); fi
           if [ -n "$SRC_ASSET" ]; then EXTRA+=(--source-asset-name "$SRC_ASSET"); fi
+          # A release whose notes claim a removal must carry ci/CLAIMS.json in the source tree,
+          # and publish_release.py refuses the release when a claim cannot be satisfied on the
+          # APK and the zip it is about to upload.
+          CLAIMS=()
+          if [ -f "$GITHUB_WORKSPACE/src/ci/CLAIMS.json" ]; then
+            CLAIMS+=(--claims "$GITHUB_WORKSPACE/src/ci/CLAIMS.json")
+          fi
           python3 publish_release.py \
             --repo "$APP_REPO" --tag "$APP_TAG_IN" --token "$TOKEN" \
             --apk "$APK" --source-dir src --app-name "$APP_KEY" \
+            --aapt2 "$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)" \
+            --app "$APP_KEY" --allowlist rules-allowlist.json \
+            --notes "$GITHUB_WORKSPACE/src/ci/RELEASE-NOTES.txt" \
             --log-dir "$GITHUB_WORKSPACE" --suppressions "$GITHUB_WORKSPACE/suppressions.txt" \
-            "${EXTRA[@]+"${EXTRA[@]}"}"
+            "${CLAIMS[@]+"${CLAIMS[@]}"}" "${EXTRA[@]+"${EXTRA[@]}"}"

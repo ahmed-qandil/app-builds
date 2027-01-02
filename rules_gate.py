@@ -1941,7 +1941,217 @@ RULE_ORDER = ['xml_wellformed', 'launcher_exception', 'locales', 'locale_reachab
               'sigcheck', 'permissions', 'notification', 'lint', 'a11y']
 
 
-def run(app, source, apk, aapt2, lint_xml, max_report, quiet=False):
+# ---------------------------------------------------------------- change-list claims
+
+# A release note may only claim a removal that has been checked on the artifact. The claims file
+# is that claim, made machine-readable, and it is checked against the bytes that will be published
+# rather than against the tree they came from: tonight two apps had a clean APK and a repository
+# that still carried the code the note said was deleted.
+CLAIM_KINDS = {
+    'source_commit',        # the source zip's git-archive comment equals the commit the tag names
+    'manifest_exported',    # a component is not exported without a permission
+    'component_absent',
+    'component_present',
+    'strings_absent',
+    'strings_present',
+    'dex_no_refs',
+    'class_absent',
+    'class_present',
+    'url_absent',
+    'url_present',
+}
+# Implemented now. A kind that is declared but not implemented is UNVERIFIABLE, which fails the
+# release: the schema may describe tomorrow's checks, but nothing passes on a promise.
+CLAIM_IMPLEMENTED = {'source_commit', 'manifest_exported'}
+CLAIM_ID = re.compile(r'^[a-z0-9][a-z0-9-]{2,60}$')
+REMOVAL_WORDS = ('اتشال', 'اتشعر', 'اتحذف', 'removed', 'deleted', 'no longer', 'بقى من غير')
+
+
+def load_claims(path):
+    """Read and validate a claims file. Raises SystemExit with the reason when it is unusable."""
+    try:
+        with open(path, encoding='utf-8') as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise SystemExit('claims file unreadable: %s (%s)' % (path, exc))
+    for key in ('schema', 'app', 'tag', 'version_code', 'version_name', 'source', 'claims'):
+        if key not in data:
+            raise SystemExit('claims file %s has no "%s"' % (path, key))
+    if data['schema'] != 1:
+        raise SystemExit('claims file %s: unsupported schema %r' % (path, data['schema']))
+    if not isinstance(data['claims'], list) or not data['claims']:
+        raise SystemExit('claims file %s: "claims" must be a non-empty list' % path)
+    seen = set()
+    for c in data['claims']:
+        if not isinstance(c, dict):
+            raise SystemExit('claims file %s: a claim is not an object' % path)
+        cid = c.get('id')
+        if not isinstance(cid, str) or not CLAIM_ID.match(cid):
+            raise SystemExit('claims file %s: bad claim id %r' % (path, cid))
+        if cid in seen:
+            raise SystemExit('claims file %s: duplicate claim id %s' % (path, cid))
+        seen.add(cid)
+        if c.get('kind') not in CLAIM_KINDS:
+            raise SystemExit('claims file %s: claim %s has unknown kind %r'
+                             % (path, cid, c.get('kind')))
+    src = data['source']
+    if not isinstance(src, dict) or 'zip' not in src:
+        raise SystemExit('claims file %s: "source" needs the zip asset name' % path)
+    return data
+
+
+def zip_commit(archive):
+    """The commit a git-archive zip was made from, or None when it carries no comment."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            comment = zf.comment
+    except (OSError, zipfile.BadZipFile):
+        return None
+    text = comment.decode('ascii', 'replace').strip()
+    if re.fullmatch(r'[0-9a-fA-F]{40}', text):
+        return text.lower()
+    return None
+
+
+def apk_components(apk, aapt2):
+    """{component name: {tag, exported, permission, launcher, tile}} from the binary manifest.
+
+    Read through aapt2, the same tool the APK locale rule uses, so no compiled-XML reader of our
+    own has to be right about a format that changes.
+    """
+    if not (apk and aapt2 and os.path.exists(aapt2)):
+        return None
+    proc = subprocess.run([aapt2, 'dump', 'xmltree', '--file', 'AndroidManifest.xml', apk],
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        return None
+    out, cur = {}, None
+    for line in proc.stdout.splitlines():
+        m = re.match(r'\s*E: (activity|activity-alias|service|receiver|provider)\b', line)
+        if m:
+            cur = {'tag': m.group(1), 'exported': None, 'permission': None,
+                   'launcher': False, 'tile': False}
+            continue
+        if cur is None:
+            continue
+        if re.match(r'\s*E: ', line) and not re.search(r'\s*E: (activity|activity-alias|service|receiver|provider)\b', line):
+            continue                      # a nested element carries no component attributes
+        nm = re.search(r'android:name\(0x[0-9a-f]+\)="([^"]+)"', line)
+        ex = re.search(r'android:exported\(0x[0-9a-f]+\)=(true|false)', line)
+        pm = re.search(r'android:permission\(0x[0-9a-f]+\)="([^"]+)"', line)
+        if ex:
+            cur['exported'] = ex.group(1) == 'true'
+        if pm:
+            cur['permission'] = pm.group(1)
+        if nm:
+            value = nm.group(1)
+            if value in ('android.intent.action.MAIN', 'android.intent.category.LAUNCHER'):
+                cur['launcher'] = True
+            elif value == 'android.service.quicksettings.action.QS_TILE':
+                cur['tile'] = True
+            elif 'name' not in cur:
+                cur['name'] = value
+                out[value] = cur
+    return {k: v for k, v in out.items() if 'name' in v}
+
+
+def claim_source_commit(claim, archive, tag_commit):
+    if not archive:
+        return 'unverifiable', 'no --archive given, so the source zip cannot be read'
+    if not tag_commit:
+        return 'unverifiable', 'no --tag-commit given, so there is nothing to compare against'
+    got = zip_commit(archive)
+    if not got:
+        return 'fail', ('the source zip carries no git-archive comment, so it is not a git archive '
+                        'of any commit (built by hand or repacked)')
+    if got != tag_commit.lower():
+        return 'fail', ('the source zip was made from commit %s but the tag points at %s'
+                        % (got, tag_commit.lower()))
+    return 'pass', 'the source zip is the tagged commit %s' % got
+
+
+def claim_manifest_exported(claim, apk, aapt2):
+    name = claim.get('name')
+    if not name:
+        return 'fail', 'the claim names no component'
+    comps = apk_components(apk, aapt2)
+    if comps is None:
+        return 'unverifiable', 'no --apk or no --aapt2, so the binary manifest cannot be read'
+    targets = list(comps.items()) if name == '*' else [(name, comps.get(name))]
+    bad, checked = [], 0
+    for cname, comp in targets:
+        if comp is None or comp['tag'] == 'provider':
+            continue
+        checked += 1
+        if comp.get('exported') is not True or comp.get('permission'):
+            continue
+        if comp.get('launcher') or comp.get('tile'):
+            continue
+        bad.append('%s (%s)' % (cname, comp['tag']))
+    if not checked:
+        return 'unverifiable', ('the component %s is not in the APK manifest' % name
+                                if name != '*' else 'no components found in the manifest')
+    if bad:
+        return 'fail', ('exported with no android:permission, and not a launcher or a system tile: '
+                        + ', '.join(sorted(bad)))
+    return 'pass', '%d component(s) checked; none exported without a permission' % checked
+
+
+def rule_change_list_claims(rep, claims, apk, archive, tag_commit, aapt2):
+    """Check a release's claims against the artifact that is about to be published."""
+    if claims is None:
+        return
+    lines = []
+    failed = unverifiable = 0
+    if apk and aapt2 and os.path.exists(aapt2):
+        proc = subprocess.run([aapt2, 'dump', 'badging', apk], capture_output=True, text=True)
+        m = re.search(r"versionCode='(\d+)'", proc.stdout)
+        n = re.search(r"versionName='([^']*)'", proc.stdout)
+        got_code = int(m.group(1)) if m else None
+        got_name = n.group(1) if n else None
+        if got_code is None or got_name is None:
+            lines.append(('version', 'version', 'unverifiable', 'the APK version could not be read'))
+            unverifiable += 1
+        elif got_code != claims['version_code'] or got_name != claims['version_name']:
+            lines.append(('version', 'version', 'fail',
+                          'the APK is %s/%s but the claims file says %s/%s'
+                          % (got_code, got_name, claims['version_code'], claims['version_name'])))
+            failed += 1
+        else:
+            lines.append(('version', 'version', 'pass',
+                          'the APK is %s/%s as claimed' % (got_code, got_name)))
+    else:
+        lines.append(('version', 'version', 'unverifiable', 'no --apk or no --aapt2'))
+        unverifiable += 1
+
+    for claim in claims['claims']:
+        cid, kind = claim['id'], claim['kind']
+        if kind not in CLAIM_IMPLEMENTED:
+            verdict, why = 'unverifiable', 'kind %s is not implemented yet' % kind
+        elif kind == 'source_commit':
+            verdict, why = claim_source_commit(claim, archive, tag_commit)
+        else:
+            verdict, why = claim_manifest_exported(claim, apk, aapt2)
+        lines.append((cid, kind, verdict, why))
+        if verdict == 'fail':
+            failed += 1
+        elif verdict == 'unverifiable':
+            unverifiable += 1
+
+    viol = [(claims['source'].get('zip', 'claims'), 0, '%s: %s - %s' % (cid, verdict, why))
+            for cid, kind, verdict, why in lines if verdict != 'pass']
+    note = ('%d claim(s): %d passed, %d failed, %d unverifiable'
+            % (len(lines), len(lines) - failed - unverifiable, failed, unverifiable))
+    if failed or unverifiable:
+        rep.add('change_list_claims', 'fail', viol, note)
+    else:
+        rep.add('change_list_claims', 'pass', note=note)
+    rep.claim_lines = lines
+
+
+def run(app, source, apk, aapt2, lint_xml, max_report, quiet=False,
+        claims=None, archive=None, tag_commit=None):
     rep = Report()
     rep.source_files = tree_source_count(source)
     src = Source(source)
@@ -1968,6 +2178,7 @@ def run(app, source, apk, aapt2, lint_xml, max_report, quiet=False):
     rule_notification(src, app, rep)
     rule_lint(src, app, rep, lint_xml)
     rule_a11y(src, app, rep)
+    rule_change_list_claims(rep, claims, apk, archive, tag_commit, aapt2)
     if not quiet:
         print_app_report(app, rep, max_report)
     # a safety net: every rule gets a row even if a code path forgot to record one
@@ -2004,6 +2215,8 @@ def print_app_report(app, rep, max_report):
                 print('                 %s  %s' % (where, msg))
             if r['count'] > max_report:
                 print('                 ... and %d more' % (r['count'] - max_report))
+    for cid, kind, verdict, why in getattr(rep, 'claim_lines', []):
+        print('  claim %-24s %-18s %-12s %s' % (cid, kind, verdict.upper(), why))
     failed = rep.failed()
     print('')
     if failed:
@@ -2037,6 +2250,9 @@ def main(argv):
     ap.add_argument('--json', dest='json_out', help='write the machine-readable report here')
     ap.add_argument('--archive', help='source archive the tree came from; refuses a partial extraction')
     ap.add_argument('--list-apps', action='store_true', help='print the allowlist keys and exit')
+    ap.add_argument('--claims', help='change-list claims file for this release')
+    ap.add_argument('--tag-commit',
+                    help='commit the release tag points at; source_commit compares the zip to it')
     ap.add_argument('--max-report', type=int, default=15, help='violations printed per rule')
     ap.add_argument('--quiet', action='store_true')
     args = ap.parse_args(argv)
@@ -2097,8 +2313,14 @@ def main(argv):
                   'Re-extract before reporting.' % (want_n, got_n, args.source), file=sys.stderr)
             return 2
 
+    claims = load_claims(args.claims) if args.claims else None
+    if claims is not None and claims['app'] != args.app:
+        print('claims file %s is for app "%s", not "%s"' % (args.claims, claims['app'], args.app),
+              file=sys.stderr)
+        return 2
     rep = run(apps[args.app], args.source, args.apk, args.aapt2,
-              args.lint_xml, args.max_report, args.quiet)
+              args.lint_xml, args.max_report, args.quiet,
+              claims=claims, archive=args.archive, tag_commit=args.tag_commit)
 
     if args.json_out:
         with open(args.json_out, 'w', encoding='utf-8') as fh:
